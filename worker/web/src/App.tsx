@@ -5,8 +5,11 @@ import {
   FileText,
   FlaskConical,
   LogOut,
+  Monitor,
+  Moon,
   Settings,
   Shield,
+  Sun,
 } from "lucide-react";
 import { api } from "./api";
 import { ConfigView } from "./components/ConfigView";
@@ -16,8 +19,34 @@ import { RecallsView } from "./components/RecallsView";
 import { TesterView } from "./components/TesterView";
 
 type PageKey = "dashboard" | "config" | "logs" | "recalls" | "tester";
+type ThemePref = "light" | "dark" | "system";
+
+const THEME_STORAGE_KEY = "ai_insp_theme";
+
+function readInitialTheme(): ThemePref {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === "light" || saved === "dark" || saved === "system") {
+      return saved;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return "system";
+}
+
+function applyTheme(pref: ThemePref): void {
+  const prefersDark =
+    typeof window !== "undefined" &&
+    window.matchMedia &&
+    window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const resolved =
+    pref === "system" ? (prefersDark ? "dark" : "light") : pref;
+  document.documentElement.dataset.theme = resolved;
+}
 
 export default function App() {
+  const [theme, setTheme] = useState<ThemePref>(readInitialTheme);
   const [authState, setAuthState] = useState<{
     loading: boolean;
     configured: boolean;
@@ -27,6 +56,39 @@ export default function App() {
   const [loginErr, setLoginErr] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [page, setPage] = useState<PageKey>("dashboard");
+
+  useEffect(() => {
+    applyTheme(theme);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // ignore storage errors
+    }
+
+    if (theme !== "system" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const listener = () => applyTheme("system");
+    mq.addEventListener("change", listener);
+    return () => mq.removeEventListener("change", listener);
+  }, [theme]);
+
+  const cycleTheme = () => {
+    setTheme((prev) =>
+      prev === "dark" ? "light" : prev === "light" ? "system" : "dark"
+    );
+  };
+
+  const themeIcon =
+    theme === "dark" ? (
+      <Moon size={16} />
+    ) : theme === "light" ? (
+      <Sun size={16} />
+    ) : (
+      <Monitor size={16} />
+    );
+
+  const themeLabel =
+    theme === "dark" ? "深色" : theme === "light" ? "浅色" : "跟随系统";
 
   const checkAuth = async () => {
     try {
@@ -68,7 +130,7 @@ export default function App() {
   if (authState.loading) {
     return (
       <div className="login-wrap">
-        <div className="muted">正在加载控制台...</div>
+        <div className="text-muted">正在加载控制台...</div>
       </div>
     );
   }
@@ -76,9 +138,21 @@ export default function App() {
   if (!authState.authenticated) {
     return (
       <div className="login-wrap">
+        <button
+          type="button"
+          className="btn btn-sm login-theme-btn"
+          onClick={cycleTheme}
+          title={`切换主题（当前：${themeLabel}）`}
+        >
+          {themeIcon}
+          <span>{themeLabel}</span>
+        </button>
+
         <form className="login-card" onSubmit={handleLogin}>
-          <div className="row" style={{ marginBottom: 14 }}>
-            <Shield size={24} color="#5b8cff" />
+          <div className="row" style={{ marginBottom: 16 }}>
+            <div className="brand-icon">
+              <Shield size={20} />
+            </div>
             <div>
               <div className="brand-title">AI 群消息审核控制台</div>
               <div className="brand-sub">Cloudflare Workers + D1 独立版</div>
@@ -108,7 +182,7 @@ export default function App() {
           <button
             type="submit"
             className="btn btn-primary"
-            style={{ width: "100%", justifyContent: "center" }}
+            style={{ width: "100%" }}
             disabled={submitting || !password}
           >
             {submitting ? "登录中..." : "登录控制台"}
@@ -121,20 +195,49 @@ export default function App() {
   const navItems: Array<{
     key: PageKey;
     label: string;
+    shortLabel: string;
     icon: React.ReactNode;
   }> = [
-    { key: "dashboard", label: "概览看板", icon: <Activity size={16} /> },
-    { key: "config", label: "审核配置", icon: <Settings size={16} /> },
-    { key: "logs", label: "审计日志", icon: <FileText size={16} /> },
-    { key: "recalls", label: "撤回队列", icon: <Clock size={16} /> },
-    { key: "tester", label: "在线测试", icon: <FlaskConical size={16} /> },
+    {
+      key: "dashboard",
+      label: "概览看板",
+      shortLabel: "概览",
+      icon: <Activity size={17} />,
+    },
+    {
+      key: "config",
+      label: "审核配置",
+      shortLabel: "配置",
+      icon: <Settings size={17} />,
+    },
+    {
+      key: "logs",
+      label: "审计日志",
+      shortLabel: "日志",
+      icon: <FileText size={17} />,
+    },
+    {
+      key: "recalls",
+      label: "撤回队列",
+      shortLabel: "队列",
+      icon: <Clock size={17} />,
+    },
+    {
+      key: "tester",
+      label: "在线测试",
+      shortLabel: "测试",
+      icon: <FlaskConical size={17} />,
+    },
   ];
 
   return (
     <div className="layout">
+      {/* Desktop Sidebar */}
       <aside className="sidebar">
         <div className="brand">
-          <Shield size={22} color="#5b8cff" />
+          <div className="brand-icon">
+            <Shield size={19} />
+          </div>
           <div>
             <div className="brand-title">AI-Inspection</div>
             <div className="brand-sub">QQ 官机独立审核</div>
@@ -153,12 +256,78 @@ export default function App() {
         ))}
 
         <div className="sidebar-footer">
+          <div className="theme-segmented" role="group" aria-label="主题切换">
+            <button
+              type="button"
+              className={`theme-seg-btn ${theme === "light" ? "active" : ""}`}
+              onClick={() => setTheme("light")}
+              title="浅色模式"
+            >
+              <Sun size={13} />
+              <span>浅色</span>
+            </button>
+            <button
+              type="button"
+              className={`theme-seg-btn ${theme === "dark" ? "active" : ""}`}
+              onClick={() => setTheme("dark")}
+              title="深色模式"
+            >
+              <Moon size={13} />
+              <span>深色</span>
+            </button>
+            <button
+              type="button"
+              className={`theme-seg-btn ${theme === "system" ? "active" : ""}`}
+              onClick={() => setTheme("system")}
+              title="跟随系统"
+            >
+              <Monitor size={13} />
+              <span>自动</span>
+            </button>
+          </div>
           <button className="nav-btn" onClick={handleLogout}>
             <LogOut size={16} />
             <span>退出登录</span>
           </button>
         </div>
       </aside>
+
+      {/* Mobile Top Bar */}
+      <header className="mobile-header">
+        <div className="row" style={{ gap: 8 }}>
+          <div className="brand-icon" style={{ width: 30, height: 30 }}>
+            <Shield size={16} />
+          </div>
+          <div>
+            <div className="brand-title" style={{ fontSize: 14 }}>
+              AI-Inspection
+            </div>
+            <div className="brand-sub">
+              {navItems.find((n) => n.key === page)?.label}
+            </div>
+          </div>
+        </div>
+        <div className="row" style={{ gap: 6 }}>
+          <button
+            type="button"
+            className="btn btn-icon"
+            onClick={cycleTheme}
+            aria-label={`切换主题（当前：${themeLabel}）`}
+            title={`当前：${themeLabel}（点击切换）`}
+          >
+            {themeIcon}
+          </button>
+          <button
+            type="button"
+            className="btn btn-icon"
+            onClick={handleLogout}
+            aria-label="退出登录"
+            title="退出登录"
+          >
+            <LogOut size={16} />
+          </button>
+        </div>
+      </header>
 
       <main className="main">
         {page === "dashboard" && <DashboardView />}
@@ -167,6 +336,20 @@ export default function App() {
         {page === "recalls" && <RecallsView />}
         {page === "tester" && <TesterView />}
       </main>
+
+      {/* Mobile Bottom Navigation */}
+      <nav className="mobile-bottom-nav" aria-label="主导航">
+        {navItems.map((item) => (
+          <button
+            key={item.key}
+            className={`mobile-nav-btn ${page === item.key ? "active" : ""}`}
+            onClick={() => setPage(item.key)}
+          >
+            {item.icon}
+            <span>{item.shortLabel}</span>
+          </button>
+        ))}
+      </nav>
     </div>
   );
 }

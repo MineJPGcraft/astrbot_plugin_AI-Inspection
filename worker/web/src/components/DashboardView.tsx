@@ -40,7 +40,7 @@ export function DashboardView() {
 
       {err && <div className="alert alert-err">{err}</div>}
       {!data ? (
-        <div className="card">加载中...</div>
+        <div className="card text-muted">加载中...</div>
       ) : (
         <>
           <div className="stats-grid">
@@ -50,19 +50,19 @@ export function DashboardView() {
             </div>
             <div className="stat-card">
               <div className="stat-label">累计拦截违规</div>
-              <div className="stat-value" style={{ color: "#ff949e" }}>
+              <div className="stat-value text-danger">
                 {data.stats.total_violated}
               </div>
             </div>
             <div className="stat-card">
               <div className="stat-label">撤回成功</div>
-              <div className="stat-value" style={{ color: "#9bbaff" }}>
+              <div className="stat-value text-primary">
                 {data.stats.total_recalled}
               </div>
             </div>
             <div className="stat-card">
               <div className="stat-label">禁言成功</div>
-              <div className="stat-value" style={{ color: "#ffd089" }}>
+              <div className="stat-value text-warning">
                 {data.stats.total_muted}
               </div>
             </div>
@@ -79,75 +79,77 @@ export function DashboardView() {
           <div className="grid-2">
             <div className="card">
               <h2>运行环境与开关状态</h2>
-              <div className="table-wrap">
-                <table>
-                  <tbody>
-                    <tr>
-                      <th>总开关</th>
-                      <td>
-                        <span
-                          className={`badge ${data.enabled ? "badge-ok" : "badge-danger"}`}
-                        >
-                          {data.enabled ? "已开启" : "已关闭"}
-                        </span>
-                      </td>
-                    </tr>
-                    <tr>
-                      <th>当前时段状态</th>
-                      <td>{data.schedule.summary}</td>
-                    </tr>
-                    <tr>
-                      <th>监控群范围</th>
-                      <td>
-                        {data.audit_all_groups
-                          ? "全量监控（除忽略列表）"
-                          : `指定 ${data.monitored_group_count} 个群`}
-                      </td>
-                    </tr>
-                    <tr>
-                      <th>主审核模型</th>
-                      <td className="mono">{data.primary_model || "(未配置)"}</td>
-                    </tr>
-                    <tr>
-                      <th>启用分类数</th>
-                      <td>{data.active_category_count} 类</td>
-                    </tr>
-                    <tr>
-                      <th>QQ 凭证环境</th>
-                      <td>
-                        <span
-                          className={`badge ${data.env_status.has_qq_env ? "badge-ok" : "badge-warn"}`}
-                        >
-                          {data.env_status.has_qq_env
-                            ? "已配置 Secrets"
-                            : "依赖 D1 手动配置"}
-                        </span>
-                      </td>
-                    </tr>
-                    <tr>
-                      <th>外部 Cron 鉴权</th>
-                      <td>
-                        <span
-                          className={`badge ${data.env_status.has_cron_secret ? "badge-ok" : "badge-danger"}`}
-                        >
-                          {data.env_status.has_cron_secret
-                            ? "已配置 CRON_SECRET"
-                            : "未配置 CRON_SECRET"}
-                        </span>
-                      </td>
-                    </tr>
-                    <tr>
-                      <th>Webhook Ed25519 验签</th>
-                      <td>
-                        <span
-                          className={`badge ${data.env_status.verify_qq_signature ? "badge-ok" : "badge-warn"}`}
-                        >
-                          {data.env_status.verify_qq_signature ? "强制校验" : "已关闭（仅调试）"}
-                        </span>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
+              <div className="kv-list">
+                <div className="kv-row">
+                  <span className="kv-label">总开关</span>
+                  <span className="kv-value">
+                    <span
+                      className={`badge ${data.enabled ? "badge-ok" : "badge-danger"}`}
+                    >
+                      {data.enabled ? "已开启" : "已关闭"}
+                    </span>
+                  </span>
+                </div>
+                <div className="kv-row">
+                  <span className="kv-label">当前时段状态</span>
+                  <span className="kv-value">{data.schedule.summary}</span>
+                </div>
+                <div className="kv-row">
+                  <span className="kv-label">监控群范围</span>
+                  <span className="kv-value">
+                    {data.audit_all_groups
+                      ? "全量监控（除忽略列表）"
+                      : `指定 ${data.monitored_group_count} 个群`}
+                  </span>
+                </div>
+                <div className="kv-row">
+                  <span className="kv-label">主审核模型</span>
+                  <span className="kv-value mono">
+                    {data.primary_model || "(未配置)"}
+                  </span>
+                </div>
+                <div className="kv-row">
+                  <span className="kv-label">启用分类数</span>
+                  <span className="kv-value">
+                    {data.active_category_count} 类
+                  </span>
+                </div>
+                <div className="kv-row">
+                  <span className="kv-label">QQ 凭证环境</span>
+                  <span className="kv-value">
+                    <span
+                      className={`badge ${data.env_status.has_qq_env ? "badge-ok" : "badge-warn"}`}
+                    >
+                      {data.env_status.has_qq_env
+                        ? "已配置 Secrets"
+                        : "依赖 D1 手动配置"}
+                    </span>
+                  </span>
+                </div>
+                <div className="kv-row">
+                  <span className="kv-label">外部 Cron 鉴权</span>
+                  <span className="kv-value">
+                    <span
+                      className={`badge ${data.env_status.has_cron_secret ? "badge-ok" : "badge-danger"}`}
+                    >
+                      {data.env_status.has_cron_secret
+                        ? "已配置 CRON_SECRET"
+                        : "未配置 CRON_SECRET"}
+                    </span>
+                  </span>
+                </div>
+                <div className="kv-row">
+                  <span className="kv-label">Webhook 验签</span>
+                  <span className="kv-value">
+                    <span
+                      className={`badge ${data.env_status.verify_qq_signature ? "badge-ok" : "badge-warn"}`}
+                    >
+                      {data.env_status.verify_qq_signature
+                        ? "Ed25519 强制校验"
+                        : "已关闭（仅调试）"}
+                    </span>
+                  </span>
+                </div>
               </div>
             </div>
 
@@ -156,26 +158,28 @@ export function DashboardView() {
               {data.category_breakdown.length === 0 ? (
                 <div className="hint">暂无违规拦截数据</div>
               ) : (
-                <table>
-                  <thead>
-                    <tr>
-                      <th>分类</th>
-                      <th>标识</th>
-                      <th>次数</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.category_breakdown.map((row) => (
-                      <tr key={row.category_key}>
-                        <td>{row.category_name}</td>
-                        <td className="mono">{row.category_key}</td>
-                        <td>
-                          <span className="badge badge-info">{row.count}</span>
-                        </td>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>分类</th>
+                        <th>标识</th>
+                        <th>次数</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {data.category_breakdown.map((row) => (
+                        <tr key={row.category_key}>
+                          <td>{row.category_name}</td>
+                          <td className="mono">{row.category_key}</td>
+                          <td>
+                            <span className="badge badge-info">{row.count}</span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </div>
           </div>
@@ -186,7 +190,7 @@ export function DashboardView() {
               <div className="hint">暂无拦截记录</div>
             ) : (
               <div className="table-wrap">
-                <table>
+                <table className="responsive-table">
                   <thead>
                     <tr>
                       <th>时间</th>
@@ -199,24 +203,30 @@ export function DashboardView() {
                   <tbody>
                     {data.recent_violations.map((log) => (
                       <tr key={log.id}>
-                        <td className="mono" style={{ whiteSpace: "nowrap" }}>
+                        <td
+                          data-label="时间"
+                          className="mono"
+                          style={{ whiteSpace: "nowrap" }}
+                        >
                           {formatTime(log.created_at)}
                         </td>
-                        <td>
+                        <td data-label="群 / 发送者">
                           <div>{log.sender_name}</div>
                           <div className="hint mono">
-                            群: {log.group_openid.slice(0, 12)}...
+                            群: {log.group_openid}
                           </div>
                         </td>
-                        <td>
-                          <span className="badge badge-danger">
-                            {log.category_name}
-                          </span>
+                        <td data-label="分类与置信度">
+                          <div>
+                            <span className="badge badge-danger">
+                              {log.category_name}
+                            </span>
+                          </div>
                           <div className="hint">
                             {(log.confidence * 100).toFixed(0)}% · {log.source}
                           </div>
                         </td>
-                        <td>
+                        <td data-label="处置结果">
                           {log.is_privileged ? (
                             <span className="badge badge-warn">群管仅告警</span>
                           ) : (
@@ -237,7 +247,7 @@ export function DashboardView() {
                             </div>
                           )}
                         </td>
-                        <td>
+                        <td data-label="消息摘要">
                           <div>{log.message_preview}</div>
                           <div className="hint">原因：{log.reason}</div>
                         </td>

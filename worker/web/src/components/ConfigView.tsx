@@ -1,5 +1,17 @@
 import { useEffect, useState } from "react";
-import { Plus, Save, Trash2 } from "lucide-react";
+import {
+  Bell,
+  Bot,
+  Clock,
+  Filter,
+  Globe,
+  Plus,
+  RotateCcw,
+  Save,
+  ShieldAlert,
+  Sliders,
+  Trash2,
+} from "lucide-react";
 import {
   ACTION_OPTIONS,
   api,
@@ -17,6 +29,16 @@ type TabKey =
   | "filter"
   | "advanced";
 
+const WEEKDAY_LABELS = [
+  { day: 1, label: "周一" },
+  { day: 2, label: "周二" },
+  { day: 3, label: "周三" },
+  { day: 4, label: "周四" },
+  { day: 5, label: "周五" },
+  { day: 6, label: "周六" },
+  { day: 7, label: "周日" },
+];
+
 function linesToList(text: string): string[] {
   return text
     .split(/\r?\n/)
@@ -28,8 +50,38 @@ function listToLines(list: string[]): string {
   return (list ?? []).join("\n");
 }
 
+function ToggleRow({
+  checked,
+  onChange,
+  title,
+  hint,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  title: string;
+  hint?: string;
+}) {
+  return (
+    <label className="switch-item">
+      <div className="switch-text">
+        <div className="switch-title">{title}</div>
+        {hint && <div className="switch-hint">{hint}</div>}
+      </div>
+      <span className="switch-control">
+        <input
+          type="checkbox"
+          checked={checked}
+          onChange={(e) => onChange(e.target.checked)}
+        />
+        <span className="switch-track" />
+      </span>
+    </label>
+  );
+}
+
 export function ConfigView() {
   const [config, setConfig] = useState<AppConfig | null>(null);
+  const [savedSnapshot, setSavedSnapshot] = useState("");
   const [tab, setTab] = useState<TabKey>("scope");
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(
@@ -39,11 +91,19 @@ export function ConfigView() {
   useEffect(() => {
     api
       .getConfig()
-      .then((res) => setConfig(res.config))
+      .then((res) => {
+        setConfig(res.config);
+        setSavedSnapshot(JSON.stringify(res.config));
+      })
       .catch((e) =>
-        setMsg({ type: "err", text: e instanceof Error ? e.message : "加载失败" })
+        setMsg({
+          type: "err",
+          text: e instanceof Error ? e.message : "加载失败",
+        })
       );
   }, []);
+
+  const isDirty = config ? JSON.stringify(config) !== savedSnapshot : false;
 
   const save = async () => {
     if (!config) return;
@@ -52,18 +112,32 @@ export function ConfigView() {
     try {
       const res = await api.saveConfig(config);
       setConfig(res.config);
+      setSavedSnapshot(JSON.stringify(res.config));
       setMsg({ type: "ok", text: "配置已持久化保存到 Cloudflare D1" });
     } catch (e) {
-      setMsg({ type: "err", text: e instanceof Error ? e.message : "保存失败" });
+      setMsg({
+        type: "err",
+        text: e instanceof Error ? e.message : "保存失败",
+      });
     } finally {
       setSaving(false);
     }
   };
 
+  const resetUnsaved = () => {
+    if (!savedSnapshot) return;
+    setConfig(JSON.parse(savedSnapshot) as AppConfig);
+    setMsg(null);
+  };
+
   if (!config) {
     return (
       <div className="card">
-        {msg ? <div className="alert alert-err">{msg.text}</div> : "加载配置中..."}
+        {msg ? (
+          <div className="alert alert-err">{msg.text}</div>
+        ) : (
+          <span className="text-muted">加载配置中...</span>
+        )}
       </div>
     );
   }
@@ -74,29 +148,63 @@ export function ConfigView() {
     setConfig(next);
   };
 
-  const tabs: Array<{ key: TabKey; label: string }> = [
-    { key: "scope", label: "基础与群范围" },
-    { key: "schedule", label: "分时段控制" },
-    { key: "llm", label: "LLM 与提示词" },
-    { key: "categories", label: "违规分类" },
-    { key: "policy", label: "处置与 QQ 通知" },
-    { key: "filter", label: "黑白名单与敏感词" },
-    { key: "advanced", label: "累犯与 QQ 接口" },
+  const toggleWeekday = (day: number) => {
+    update((d) => {
+      const exists = d.schedule.active_weekdays.includes(day);
+      d.schedule.active_weekdays = exists
+        ? d.schedule.active_weekdays.filter((x) => x !== day)
+        : [...d.schedule.active_weekdays, day].sort((a, b) => a - b);
+    });
+  };
+
+  const tabs: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
+    { key: "scope", label: "基础与群范围", icon: <Globe size={14} /> },
+    { key: "schedule", label: "分时段控制", icon: <Clock size={14} /> },
+    { key: "llm", label: "LLM 与提示词", icon: <Bot size={14} /> },
+    { key: "categories", label: "违规分类", icon: <ShieldAlert size={14} /> },
+    { key: "policy", label: "处置与 QQ 通知", icon: <Bell size={14} /> },
+    { key: "filter", label: "黑白名单与敏感词", icon: <Filter size={14} /> },
+    { key: "advanced", label: "累犯与 QQ 接口", icon: <Sliders size={14} /> },
   ];
 
   return (
     <div>
-      <div className="page-header">
+      <div className="sticky-toolbar">
         <div>
-          <h1>审核配置管理</h1>
-          <div className="page-sub">
-            完整对齐原插件配置项，保存后立即写入 D1 生效
+          <div className="row" style={{ gap: 8 }}>
+            <strong style={{ fontSize: 16 }}>审核配置管理</strong>
+            {isDirty && (
+              <span className="badge badge-warn">
+                <span className="dirty-dot" style={{ marginRight: 5 }} />
+                有未保存更改
+              </span>
+            )}
+          </div>
+          <div className="hint" style={{ marginTop: 2 }}>
+            所有规则与配置统一持久化在 Cloudflare D1
           </div>
         </div>
-        <button className="btn btn-primary" onClick={save} disabled={saving}>
-          <Save size={14} />
-          {saving ? "保存中..." : "保存全部配置"}
-        </button>
+        <div className="row" style={{ gap: 8 }}>
+          {isDirty && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={resetUnsaved}
+              disabled={saving}
+            >
+              <RotateCcw size={13} /> 放弃更改
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={save}
+            disabled={saving}
+          >
+            <Save size={14} />
+            {saving ? "保存中..." : "保存配置"}
+          </button>
+        </div>
       </div>
 
       {msg && (
@@ -105,14 +213,18 @@ export function ConfigView() {
         </div>
       )}
 
-      <div className="tabs">
+      <div className="tabs-scroll" role="tablist">
         {tabs.map((t) => (
           <button
             key={t.key}
+            type="button"
+            role="tab"
+            aria-selected={tab === t.key}
             className={`tab-btn ${tab === t.key ? "active" : ""}`}
             onClick={() => setTab(t.key)}
           >
-            {t.label}
+            {t.icon}
+            <span>{t.label}</span>
           </button>
         ))}
       </div>
@@ -120,25 +232,19 @@ export function ConfigView() {
       {tab === "scope" && (
         <div className="card">
           <h2>总开关与群聊监控范围</h2>
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={config.enabled}
-              onChange={(e) => update((d) => (d.enabled = e.target.checked))}
-            />
-            <span>启用 AI 群消息审核总开关</span>
-          </label>
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={config.scope.audit_all_groups}
-              onChange={(e) =>
-                update((d) => (d.scope.audit_all_groups = e.target.checked))
-              }
-            />
-            <span>审核所有已接入的 QQ 群（除下方忽略列表外）</span>
-          </label>
-          <div className="grid-2" style={{ marginTop: 12 }}>
+          <ToggleRow
+            checked={config.enabled}
+            onChange={(v) => update((d) => (d.enabled = v))}
+            title="启用 AI 群消息审核总开关"
+            hint="关闭后将暂停对全部群聊执行审核，仅保留 /audit 管理指令响应。"
+          />
+          <ToggleRow
+            checked={config.scope.audit_all_groups}
+            onChange={(v) => update((d) => (d.scope.audit_all_groups = v))}
+            title="审核所有已接入的 QQ 群"
+            hint="开启后监控全部群聊（下方忽略列表中的群除外）；关闭时仅监控指定群列表。"
+          />
+          <div className="grid-2" style={{ marginTop: 14 }}>
             <div className="field">
               <label>监控群列表 (group_openid，每行一个)</label>
               <textarea
@@ -164,6 +270,7 @@ export function ConfigView() {
                       (d.scope.ignored_group_ids = linesToList(e.target.value))
                   )
                 }
+                placeholder="填写需要彻底排除审核的群 group_openid"
               />
             </div>
           </div>
@@ -173,19 +280,17 @@ export function ConfigView() {
       {tab === "schedule" && (
         <div className="card">
           <h2>分时段审核限制</h2>
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={config.schedule.enabled}
-              onChange={(e) =>
-                update((d) => (d.schedule.enabled = e.target.checked))
-              }
-            />
-            <span>启用分时段审核控制（关闭则全天 24 小时 AI 审核）</span>
-          </label>
-          <div className="grid-2">
+          <ToggleRow
+            checked={config.schedule.enabled}
+            onChange={(v) => update((d) => (d.schedule.enabled = v))}
+            title="启用分时段审核控制"
+            hint="关闭时全天 24 小时执行 AI 审核；开启后仅在下方时段内调用 LLM。"
+          />
+          <div className="grid-2" style={{ marginTop: 14 }}>
             <div className="field">
-              <label>允许 AI 审核的时间段（每行一条，支持跨午夜如 22:00-08:00）</label>
+              <label>
+                允许 AI 审核的时间段（每行一条，支持跨午夜如 22:00-08:00）
+              </label>
               <textarea
                 className="textarea"
                 value={listToLines(config.schedule.active_ranges)}
@@ -195,7 +300,11 @@ export function ConfigView() {
                       (d.schedule.active_ranges = linesToList(e.target.value))
                   )
                 }
+                placeholder={"22:00-08:00\n12:00-14:00"}
               />
+              <div className="hint">
+                支持多条时间段，跨午夜时段次日凌晨会自动按起始日星期校验。
+              </div>
             </div>
             <div>
               <div className="field">
@@ -235,21 +344,35 @@ export function ConfigView() {
                 />
               </div>
               <div className="field">
-                <label>生效星期（1~7 逗号分隔，留空表示每天生效）</label>
-                <input
-                  className="input"
-                  value={config.schedule.active_weekdays.join(",")}
-                  onChange={(e) =>
-                    update(
-                      (d) =>
-                        (d.schedule.active_weekdays = e.target.value
-                          .split(",")
-                          .map((x) => Number(x.trim()))
-                          .filter((n) => Number.isInteger(n) && n >= 1 && n <= 7))
-                    )
-                  }
-                  placeholder="例如：1,2,3,4,5"
-                />
+                <label>生效星期（全部不选表示每天生效）</label>
+                <div className="chip-group">
+                  {WEEKDAY_LABELS.map((w) => {
+                    const active = config.schedule.active_weekdays.includes(
+                      w.day
+                    );
+                    return (
+                      <button
+                        key={w.day}
+                        type="button"
+                        className={`chip-btn ${active ? "active" : ""}`}
+                        onClick={() => toggleWeekday(w.day)}
+                      >
+                        {w.label}
+                      </button>
+                    );
+                  })}
+                  {config.schedule.active_weekdays.length > 0 && (
+                    <button
+                      type="button"
+                      className="chip-btn"
+                      onClick={() =>
+                        update((d) => (d.schedule.active_weekdays = []))
+                      }
+                    >
+                      清空（每天）
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -273,7 +396,7 @@ export function ConfigView() {
                 />
               </div>
               <div className="field">
-                <label>API Key（已保存密钥以 •••••••• 脱敏显示）</label>
+                <label>API Key（已保存密钥脱敏显示，未改则保留原值）</label>
                 <input
                   type="password"
                   className="input"
@@ -281,6 +404,7 @@ export function ConfigView() {
                   onChange={(e) =>
                     update((d) => (d.llm.primary.api_key = e.target.value))
                   }
+                  placeholder="sk-..."
                 />
               </div>
               <div className="field">
@@ -297,17 +421,13 @@ export function ConfigView() {
             </div>
 
             <div className="card">
-              <h2>备用 LLM 提供商（主模型异常时自动降级）</h2>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={config.llm.fallback.enabled}
-                  onChange={(e) =>
-                    update((d) => (d.llm.fallback.enabled = e.target.checked))
-                  }
-                />
-                <span>启用备用 LLM</span>
-              </label>
+              <h2>备用 LLM 提供商</h2>
+              <ToggleRow
+                checked={config.llm.fallback.enabled}
+                onChange={(v) => update((d) => (d.llm.fallback.enabled = v))}
+                title="启用备用 LLM 自动降级"
+                hint="主模型超时或接口报错时自动切换备用模型重审。"
+              />
               <div className="field">
                 <label>备用 Base URL</label>
                 <input
@@ -344,29 +464,22 @@ export function ConfigView() {
 
           <div className="card">
             <h2>提示词与调用参数</h2>
-            <div className="row" style={{ marginBottom: 12 }}>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={config.llm.audit_image}
-                  onChange={(e) =>
-                    update((d) => (d.llm.audit_image = e.target.checked))
-                  }
-                />
-                <span>审核图片内容（多模态）</span>
-              </label>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={config.llm.inline_image_base64}
-                  onChange={(e) =>
-                    update((d) => (d.llm.inline_image_base64 = e.target.checked))
-                  }
-                />
-                <span>由 Worker 拉取图片转 Base64 送审（海外模型推荐开启）</span>
-              </label>
+            <div className="grid-2" style={{ marginBottom: 14 }}>
+              <ToggleRow
+                checked={config.llm.audit_image}
+                onChange={(v) => update((d) => (d.llm.audit_image = v))}
+                title="审核图片内容（多模态）"
+                hint="将群消息附件图片随文本一同送审，需模型支持视觉理解。"
+              />
+              <ToggleRow
+                checked={config.llm.inline_image_base64}
+                onChange={(v) => update((d) => (d.llm.inline_image_base64 = v))}
+                title="Worker 转 Base64 送审图片"
+                hint="由 Worker 拉取腾讯图床转 Base64 后发送，防止海外模型访问超时。"
+              />
             </div>
-            <div className="stats-grid">
+
+            <div className="grid-3" style={{ marginBottom: 14 }}>
               <div className="field">
                 <label>携带群聊上下文条数 (0~10)</label>
                 <input
@@ -377,7 +490,8 @@ export function ConfigView() {
                   value={config.llm.audit_context_count}
                   onChange={(e) =>
                     update(
-                      (d) => (d.llm.audit_context_count = Number(e.target.value))
+                      (d) =>
+                        (d.llm.audit_context_count = Number(e.target.value))
                     )
                   }
                 />
@@ -392,38 +506,45 @@ export function ConfigView() {
                   value={config.llm.llm_timeout_seconds}
                   onChange={(e) =>
                     update(
-                      (d) => (d.llm.llm_timeout_seconds = Number(e.target.value))
+                      (d) =>
+                        (d.llm.llm_timeout_seconds = Number(e.target.value))
                     )
                   }
                 />
               </div>
               <div className="field">
-                <label>采样温度 (0.0~1.0)</label>
-                <input
-                  type="number"
-                  step={0.1}
-                  min={0}
-                  max={1}
-                  className="input"
-                  value={config.llm.temperature}
-                  onChange={(e) =>
-                    update((d) => (d.llm.temperature = Number(e.target.value)))
-                  }
-                />
+                <label>采样温度（越低越稳定，推荐 0.1）</label>
+                <div className="range-row">
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.1}
+                    value={config.llm.temperature}
+                    onChange={(e) =>
+                      update((d) => (d.llm.temperature = Number(e.target.value)))
+                    }
+                  />
+                  <span className="range-value mono">
+                    {config.llm.temperature.toFixed(1)}
+                  </span>
+                </div>
               </div>
             </div>
+
             <div className="field">
-              <label>额外补充给 LLM 的审核提示（本群专属群规/豁免语境）</label>
+              <label>额外补充给 LLM 的审核提示（本群专属群规 / 豁免语境）</label>
               <textarea
                 className="textarea"
                 value={config.llm.extra_system_prompt}
                 onChange={(e) =>
                   update((d) => (d.llm.extra_system_prompt = e.target.value))
                 }
+                placeholder="例如：允许分享 GitHub / 技术博客链接，严禁一切代练、卖号和加群推广。"
               />
             </div>
             <div className="field">
-              <label>完全自定义系统提示词（高级，留空使用内置提示词）</label>
+              <label>完全自定义系统提示词（高级，留空使用内置专业提示词）</label>
               <textarea
                 className="textarea"
                 value={config.llm.custom_system_prompt}
@@ -440,63 +561,78 @@ export function ConfigView() {
         <>
           <div className="card">
             <h2>6 类预设违规分类</h2>
+            <div className="section-desc">
+              独立控制每类违规的检测开关、处置动作、禁言时长（1~43200 分钟）与给
+              LLM 的判定标准。
+            </div>
             {Object.entries(config.categories).map(([key, item]) => (
               <div className="cat-box" key={key}>
-                <div className="row" style={{ marginBottom: 10 }}>
-                  <label className="checkbox-row" style={{ marginBottom: 0 }}>
-                    <input
-                      type="checkbox"
-                      checked={item.enabled}
+                <div className="cat-header">
+                  <label className="switch-compact">
+                    <span className="switch-control">
+                      <input
+                        type="checkbox"
+                        checked={item.enabled}
+                        onChange={(e) =>
+                          update(
+                            (d) =>
+                              (d.categories[key].enabled = e.target.checked)
+                          )
+                        }
+                      />
+                      <span className="switch-track" />
+                    </span>
+                    <div>
+                      <strong>{PRESET_LABELS[key] ?? key}</strong>
+                      <div className="hint mono" style={{ marginTop: 0 }}>
+                        {key}
+                      </div>
+                    </div>
+                  </label>
+                  <div className="cat-controls">
+                    <select
+                      className="select"
+                      value={item.action}
                       onChange={(e) =>
                         update(
-                          (d) => (d.categories[key].enabled = e.target.checked)
+                          (d) =>
+                            (d.categories[key].action = e.target
+                              .value as ModerationAction)
                         )
                       }
-                    />
-                    <strong>{PRESET_LABELS[key] ?? key}</strong>
-                    <span className="hint mono">({key})</span>
-                  </label>
-                  <div className="spacer" />
-                  <select
-                    className="select"
-                    style={{ width: 160 }}
-                    value={item.action}
-                    onChange={(e) =>
-                      update(
-                        (d) =>
-                          (d.categories[key].action = e.target
-                            .value as ModerationAction)
-                      )
-                    }
-                  >
-                    {ACTION_OPTIONS.map((op) => (
-                      <option key={op.value} value={op.value}>
-                        {op.label}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="number"
-                    min={1}
-                    max={43200}
-                    className="input"
-                    style={{ width: 120 }}
-                    value={item.mute_minutes}
-                    onChange={(e) =>
-                      update(
-                        (d) =>
-                          (d.categories[key].mute_minutes = Number(
-                            e.target.value
-                          ))
-                      )
-                    }
-                    title="禁言时长（分钟）"
-                  />
-                  <span className="hint">分钟</span>
+                    >
+                      {ACTION_OPTIONS.map((op) => (
+                        <option key={op.value} value={op.value}>
+                          {op.label}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="row" style={{ gap: 6, flexWrap: "nowrap" }}>
+                      <input
+                        type="number"
+                        min={1}
+                        max={43200}
+                        className="input"
+                        value={item.mute_minutes}
+                        onChange={(e) =>
+                          update(
+                            (d) =>
+                              (d.categories[key].mute_minutes = Number(
+                                e.target.value
+                              ))
+                          )
+                        }
+                        title="禁言时长（分钟）"
+                      />
+                      <span className="hint" style={{ whiteSpace: "nowrap" }}>
+                        分钟
+                      </span>
+                    </div>
+                  </div>
                 </div>
                 <textarea
                   className="textarea"
-                  style={{ minHeight: 58 }}
+                  style={{ minHeight: 62 }}
                   value={item.description}
                   onChange={(e) =>
                     update(
@@ -509,10 +645,11 @@ export function ConfigView() {
           </div>
 
           <div className="card">
-            <div className="row" style={{ marginBottom: 12 }}>
+            <div className="row" style={{ marginBottom: 14 }}>
               <h2 style={{ margin: 0 }}>自定义违规分类</h2>
               <div className="spacer" />
               <button
+                type="button"
                 className="btn btn-sm"
                 onClick={() =>
                   update((d) =>
@@ -531,103 +668,121 @@ export function ConfigView() {
               </button>
             </div>
             {config.custom_categories.length === 0 ? (
-              <div className="hint">暂无自定义分类</div>
+              <div className="hint">
+                暂无自定义分类，可点击右上角添加群专属违规规则。
+              </div>
             ) : (
               config.custom_categories.map((cat, idx) => (
                 <div className="cat-box" key={idx}>
-                  <div className="row" style={{ marginBottom: 10 }}>
-                    <label className="checkbox-row" style={{ marginBottom: 0 }}>
-                      <input
-                        type="checkbox"
-                        checked={cat.enabled}
-                        onChange={(e) =>
-                          update(
-                            (d) =>
-                              (d.custom_categories[idx].enabled =
-                                e.target.checked)
-                          )
-                        }
-                      />
-                      <span>启用</span>
+                  <div className="cat-header">
+                    <label className="switch-compact">
+                      <span className="switch-control">
+                        <input
+                          type="checkbox"
+                          checked={cat.enabled}
+                          onChange={(e) =>
+                            update(
+                              (d) =>
+                                (d.custom_categories[idx].enabled =
+                                  e.target.checked)
+                            )
+                          }
+                        />
+                        <span className="switch-track" />
+                      </span>
+                      <strong>启用规则 #{idx + 1}</strong>
                     </label>
-                    <input
-                      className="input"
-                      style={{ width: 160 }}
-                      value={cat.key}
-                      placeholder="英文 key"
-                      onChange={(e) =>
-                        update(
-                          (d) => (d.custom_categories[idx].key = e.target.value)
-                        )
-                      }
-                    />
-                    <input
-                      className="input"
-                      style={{ width: 180 }}
-                      value={cat.name}
-                      placeholder="显示名称"
-                      onChange={(e) =>
-                        update(
-                          (d) =>
-                            (d.custom_categories[idx].name = e.target.value)
-                        )
-                      }
-                    />
-                    <select
-                      className="select"
-                      style={{ width: 150 }}
-                      value={cat.action}
-                      onChange={(e) =>
-                        update(
-                          (d) =>
-                            (d.custom_categories[idx].action = e.target
-                              .value as ModerationAction)
-                        )
-                      }
-                    >
-                      {ACTION_OPTIONS.map((op) => (
-                        <option key={op.value} value={op.value}>
-                          {op.label}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="number"
-                      min={1}
-                      max={43200}
-                      className="input"
-                      style={{ width: 100 }}
-                      value={cat.mute_minutes}
-                      onChange={(e) =>
-                        update(
-                          (d) =>
-                            (d.custom_categories[idx].mute_minutes = Number(
-                              e.target.value
-                            ))
-                        )
-                      }
-                    />
                     <button
+                      type="button"
                       className="btn btn-danger btn-sm"
                       onClick={() =>
                         update((d) => d.custom_categories.splice(idx, 1))
                       }
                     >
-                      <Trash2 size={14} />
+                      <Trash2 size={14} /> 删除
                     </button>
                   </div>
-                  <textarea
-                    className="textarea"
-                    style={{ minHeight: 58 }}
-                    value={cat.description}
-                    onChange={(e) =>
-                      update(
-                        (d) =>
-                          (d.custom_categories[idx].description =
-                            e.target.value)
-                      )
-                    }
-                  />
+                  <div className="custom-cat-grid">
+                    <div className="field" style={{ marginBottom: 0 }}>
+                      <label>英文标识 (key)</label>
+                      <input
+                        className="input mono"
+                        value={cat.key}
+                        onChange={(e) =>
+                          update(
+                            (d) =>
+                              (d.custom_categories[idx].key = e.target.value)
+                          )
+                        }
+                      />
+                    </div>
+                    <div className="field" style={{ marginBottom: 0 }}>
+                      <label>分类名称</label>
+                      <input
+                        className="input"
+                        value={cat.name}
+                        onChange={(e) =>
+                          update(
+                            (d) =>
+                              (d.custom_categories[idx].name = e.target.value)
+                          )
+                        }
+                      />
+                    </div>
+                    <div className="field" style={{ marginBottom: 0 }}>
+                      <label>处置动作</label>
+                      <select
+                        className="select"
+                        value={cat.action}
+                        onChange={(e) =>
+                          update(
+                            (d) =>
+                              (d.custom_categories[idx].action = e.target
+                                .value as ModerationAction)
+                          )
+                        }
+                      >
+                        {ACTION_OPTIONS.map((op) => (
+                          <option key={op.value} value={op.value}>
+                            {op.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="field" style={{ marginBottom: 0 }}>
+                      <label>禁言(分钟)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={43200}
+                        className="input"
+                        value={cat.mute_minutes}
+                        onChange={(e) =>
+                          update(
+                            (d) =>
+                              (d.custom_categories[idx].mute_minutes = Number(
+                                e.target.value
+                              ))
+                          )
+                        }
+                      />
+                    </div>
+                  </div>
+                  <div className="field" style={{ marginTop: 10 }}>
+                    <label>给 LLM 的判定说明</label>
+                    <textarea
+                      className="textarea"
+                      style={{ minHeight: 58 }}
+                      value={cat.description}
+                      onChange={(e) =>
+                        update(
+                          (d) =>
+                            (d.custom_categories[idx].description =
+                              e.target.value)
+                        )
+                      }
+                    />
+                  </div>
                 </div>
               ))
             )}
@@ -639,79 +794,64 @@ export function ConfigView() {
         <>
           <div className="card">
             <h2>处置策略与群内提醒</h2>
-            <div className="row" style={{ marginBottom: 12 }}>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={config.moderation_policy.enable_recall}
-                  onChange={(e) =>
-                    update(
-                      (d) =>
-                        (d.moderation_policy.enable_recall = e.target.checked)
-                    )
-                  }
-                />
-                <span>允许自动撤回</span>
-              </label>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={config.moderation_policy.enable_mute}
-                  onChange={(e) =>
-                    update(
-                      (d) => (d.moderation_policy.enable_mute = e.target.checked)
-                    )
-                  }
-                />
-                <span>允许自动禁言</span>
-              </label>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={config.moderation_policy.notify_in_group}
-                  onChange={(e) =>
-                    update(
-                      (d) =>
-                        (d.moderation_policy.notify_in_group = e.target.checked)
-                    )
-                  }
-                />
-                <span>群内发送违规提醒</span>
-              </label>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={config.moderation_policy.notify_include_at}
-                  onChange={(e) =>
-                    update(
-                      (d) =>
-                        (d.moderation_policy.notify_include_at =
-                          e.target.checked)
-                    )
-                  }
-                />
-                <span>群内提醒 @发送者</span>
-              </label>
+            <div className="grid-2" style={{ marginBottom: 14 }}>
+              <ToggleRow
+                checked={config.moderation_policy.enable_recall}
+                onChange={(v) =>
+                  update((d) => (d.moderation_policy.enable_recall = v))
+                }
+                title="允许自动撤回违规消息"
+                hint="需要机器人在目标 QQ 群具备管理员身份及撤回权限。"
+              />
+              <ToggleRow
+                checked={config.moderation_policy.enable_mute}
+                onChange={(v) =>
+                  update((d) => (d.moderation_policy.enable_mute = v))
+                }
+                title="允许自动禁言违规成员"
+                hint="关闭后即使分类策略为禁言，也仅撤回或提醒。"
+              />
+              <ToggleRow
+                checked={config.moderation_policy.notify_in_group}
+                onChange={(v) =>
+                  update((d) => (d.moderation_policy.notify_in_group = v))
+                }
+                title="群内发送违规提醒"
+                hint="处置普通成员违规后在群内回复提示（群管保护分支不发送）。"
+              />
+              <ToggleRow
+                checked={config.moderation_policy.notify_include_at}
+                onChange={(v) =>
+                  update((d) => (d.moderation_policy.notify_include_at = v))
+                }
+                title="群内提醒 @ 违规发送者"
+                hint="在提醒消息开头附带 @发送者 提示。"
+              />
             </div>
-            <div className="stats-grid">
+
+            <div className="grid-3" style={{ marginBottom: 14 }}>
               <div className="field">
-                <label>置信度阈值 (0.1~1.0)</label>
-                <input
-                  type="number"
-                  step={0.05}
-                  min={0.1}
-                  max={1}
-                  className="input"
-                  value={config.moderation_policy.confidence_threshold}
-                  onChange={(e) =>
-                    update(
-                      (d) =>
-                        (d.moderation_policy.confidence_threshold = Number(
-                          e.target.value
-                        ))
-                    )
-                  }
-                />
+                <label>违规判定置信度阈值</label>
+                <div className="range-row">
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={1}
+                    step={0.05}
+                    value={config.moderation_policy.confidence_threshold}
+                    onChange={(e) =>
+                      update(
+                        (d) =>
+                          (d.moderation_policy.confidence_threshold = Number(
+                            e.target.value
+                          ))
+                      )
+                    }
+                  />
+                  <span className="range-value mono">
+                    {config.moderation_policy.confidence_threshold.toFixed(2)}
+                  </span>
+                </div>
               </div>
               <div className="field">
                 <label>兜底默认禁言时长（分钟）</label>
@@ -732,7 +872,7 @@ export function ConfigView() {
                 />
               </div>
               <div className="field">
-                <label>提醒延时自动撤回（秒，0=不撤回，由外部 Cron 执行）</label>
+                <label>提醒延时自动撤回（秒，0=不撤回）</label>
                 <input
                   type="number"
                   min={0}
@@ -747,11 +887,10 @@ export function ConfigView() {
                     )
                   }
                 />
-                <div className="hint">
-                  QQ 撤回自己消息上限为 120 秒，建议配合外部 Cron 设为 15~90 秒
-                </div>
+                <div className="hint">由外部 Cron 消费，建议 15~90 秒</div>
               </div>
             </div>
+
             <div className="field">
               <label>
                 群内提醒消息模板（可用：{"{user}"} {"{category}"} {"{reason}"}{" "}
@@ -759,7 +898,7 @@ export function ConfigView() {
               </label>
               <textarea
                 className="textarea"
-                style={{ minHeight: 64 }}
+                style={{ minHeight: 68 }}
                 value={config.moderation_policy.notify_template}
                 onChange={(e) =>
                   update(
@@ -775,12 +914,13 @@ export function ConfigView() {
               <div>
                 <h2 style={{ margin: 0 }}>固定 QQ 会话管理员审计通知</h2>
                 <div className="hint">
-                  可推送到固定 QQ 群（group_openid）或固定 QQ 私聊（user_openid）；在群内或私聊向机器人发送{" "}
-                  <code>/audit id</code> 即可获取对应 OpenID。
+                  支持固定 QQ 群（<code>group_openid</code>）或 QQ 私聊（
+                  <code>user_openid</code>）；发送 <code>/audit id</code> 即可获取。
                 </div>
               </div>
               <div className="spacer" />
               <button
+                type="button"
                 className="btn btn-sm"
                 onClick={() =>
                   update((d) =>
@@ -796,13 +936,12 @@ export function ConfigView() {
               </button>
             </div>
             {config.moderation_policy.admin_notify_targets.length === 0 ? (
-              <div className="hint">暂未配置审计推送 QQ 会话</div>
+              <div className="hint">暂未配置固定 QQ 审计推送会话。</div>
             ) : (
               config.moderation_policy.admin_notify_targets.map((t, idx) => (
-                <div className="row" key={idx} style={{ marginBottom: 10 }}>
+                <div className="target-row" key={idx}>
                   <select
                     className="select"
-                    style={{ width: 140 }}
                     value={t.type}
                     onChange={(e) =>
                       update(
@@ -816,10 +955,11 @@ export function ConfigView() {
                     <option value="user">QQ 私聊 (user)</option>
                   </select>
                   <input
-                    className="input"
-                    style={{ flex: 2, minWidth: 220 }}
+                    className="input mono"
                     placeholder={
-                      t.type === "group" ? "填写 group_openid" : "填写 user_openid"
+                      t.type === "group"
+                        ? "填写 group_openid"
+                        : "填写 user_openid"
                     }
                     value={t.openid}
                     onChange={(e) =>
@@ -832,7 +972,6 @@ export function ConfigView() {
                   />
                   <input
                     className="input"
-                    style={{ flex: 1, minWidth: 140 }}
                     placeholder="备注名称（可选）"
                     value={t.label}
                     onChange={(e) =>
@@ -844,14 +983,15 @@ export function ConfigView() {
                     }
                   />
                   <button
-                    className="btn btn-danger btn-sm"
+                    type="button"
+                    className="btn btn-danger btn-sm mobile-full-btn"
                     onClick={() =>
                       update((d) =>
                         d.moderation_policy.admin_notify_targets.splice(idx, 1)
                       )
                     }
                   >
-                    <Trash2 size={14} />
+                    <Trash2 size={14} /> 删除
                   </button>
                 </div>
               ))
@@ -864,68 +1004,46 @@ export function ConfigView() {
         <>
           <div className="card">
             <h2>管理员与黑白名单</h2>
-            <div className="row" style={{ marginBottom: 12 }}>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={config.whitelist_and_filter.exempt_bot_admins}
-                  onChange={(e) =>
-                    update(
-                      (d) =>
-                        (d.whitelist_and_filter.exempt_bot_admins =
-                          e.target.checked)
-                    )
-                  }
-                />
-                <span>豁免机器人管理员</span>
-              </label>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={config.whitelist_and_filter.exempt_group_admins}
-                  onChange={(e) =>
-                    update(
-                      (d) =>
-                        (d.whitelist_and_filter.exempt_group_admins =
-                          e.target.checked)
-                    )
-                  }
-                />
-                <span>豁免 QQ 群主与群管理员（关闭后仅记录告警不调用处罚接口）</span>
-              </label>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={config.whitelist_and_filter.skip_commands}
-                  onChange={(e) =>
-                    update(
-                      (d) =>
-                        (d.whitelist_and_filter.skip_commands =
-                          e.target.checked)
-                    )
-                  }
-                />
-                <span>跳过 `/` 开头指令</span>
-              </label>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={config.whitelist_and_filter.ignore_pure_emoji_face}
-                  onChange={(e) =>
-                    update(
-                      (d) =>
-                        (d.whitelist_and_filter.ignore_pure_emoji_face =
-                          e.target.checked)
-                    )
-                  }
-                />
-                <span>跳过纯表情消息</span>
-              </label>
+            <div className="grid-2" style={{ marginBottom: 14 }}>
+              <ToggleRow
+                checked={config.whitelist_and_filter.exempt_bot_admins}
+                onChange={(v) =>
+                  update((d) => (d.whitelist_and_filter.exempt_bot_admins = v))
+                }
+                title="豁免机器人管理员"
+                hint="不审核在下方管理员列表或 ADMIN_OPENIDS 中的用户。"
+              />
+              <ToggleRow
+                checked={config.whitelist_and_filter.exempt_group_admins}
+                onChange={(v) =>
+                  update((d) => (d.whitelist_and_filter.exempt_group_admins = v))
+                }
+                title="豁免 QQ 群主与群管理员"
+                hint="关闭后仍会检测其消息，但命中后仅记录告警、不调用撤回/禁言接口。"
+              />
+              <ToggleRow
+                checked={config.whitelist_and_filter.skip_commands}
+                onChange={(v) =>
+                  update((d) => (d.whitelist_and_filter.skip_commands = v))
+                }
+                title="跳过 `/` 开头指令消息"
+                hint="避免误审其他机器人指令（黑名单用户除外）。"
+              />
+              <ToggleRow
+                checked={config.whitelist_and_filter.ignore_pure_emoji_face}
+                onChange={(v) =>
+                  update(
+                    (d) => (d.whitelist_and_filter.ignore_pure_emoji_face = v)
+                  )
+                }
+                title="跳过纯表情消息"
+                hint="无文本无图片的纯表情发言不送审。"
+              />
             </div>
 
             <div className="grid-2">
               <div className="field">
-                <label>机器人管理员 OpenID（拥有 /audit 指令权限，每行一个）</label>
+                <label>机器人管理员 OpenID（拥有 /audit 权限，每行一个）</label>
                 <textarea
                   className="textarea"
                   value={listToLines(config.whitelist_and_filter.bot_admins)}
@@ -943,7 +1061,9 @@ export function ConfigView() {
                 <label>白名单用户 member_openid（每行一个）</label>
                 <textarea
                   className="textarea"
-                  value={listToLines(config.whitelist_and_filter.whitelist_users)}
+                  value={listToLines(
+                    config.whitelist_and_filter.whitelist_users
+                  )}
                   onChange={(e) =>
                     update(
                       (d) =>
@@ -956,11 +1076,13 @@ export function ConfigView() {
               </div>
               <div className="field">
                 <label>
-                  重点监控黑名单 member_openid（穿透时段、白名单与长度预过滤）
+                  重点监控黑名单 member_openid（穿透时段、白名单与长度限制）
                 </label>
                 <textarea
                   className="textarea"
-                  value={listToLines(config.whitelist_and_filter.blacklist_users)}
+                  value={listToLines(
+                    config.whitelist_and_filter.blacklist_users
+                  )}
                   onChange={(e) =>
                     update(
                       (d) =>
@@ -1015,7 +1137,7 @@ export function ConfigView() {
 
           <div className="card">
             <h2>本地极速敏感词与安全词</h2>
-            <div className="grid-2">
+            <div className="grid-2" style={{ marginBottom: 14 }}>
               <div className="field">
                 <label>本地直拦敏感词（每行一条，支持普通词或 re:正则）</label>
                 <textarea
@@ -1051,7 +1173,7 @@ export function ConfigView() {
                 />
               </div>
             </div>
-            <div className="stats-grid">
+            <div className="grid-3">
               <div className="field">
                 <label>敏感词违规显示分类名</label>
                 <input
@@ -1113,16 +1235,12 @@ export function ConfigView() {
         <div className="grid-2">
           <div className="card">
             <h2>累犯升级惩罚</h2>
-            <label className="checkbox-row">
-              <input
-                type="checkbox"
-                checked={config.escalation.enabled}
-                onChange={(e) =>
-                  update((d) => (d.escalation.enabled = e.target.checked))
-                }
-              />
-              <span>启用累犯升级惩罚（基于 D1 违规日志统计）</span>
-            </label>
+            <ToggleRow
+              checked={config.escalation.enabled}
+              onChange={(v) => update((d) => (d.escalation.enabled = v))}
+              title="启用累犯升级惩罚"
+              hint="基于 D1 违规日志统计时间窗口内的累计违规次数，自动升级为禁言。"
+            />
             <div className="field">
               <label>统计时间窗口（分钟，5~1440）</label>
               <input
@@ -1217,18 +1335,14 @@ export function ConfigView() {
                 }
               />
             </div>
-            <label className="checkbox-row">
-              <input
-                type="checkbox"
-                checked={config.qq_official_api.debug_log}
-                onChange={(e) =>
-                  update(
-                    (d) => (d.qq_official_api.debug_log = e.target.checked)
-                  )
-                }
-              />
-              <span>输出详细审核调试日志（在 Workers Logs 查看）</span>
-            </label>
+            <ToggleRow
+              checked={config.qq_official_api.debug_log}
+              onChange={(v) =>
+                update((d) => (d.qq_official_api.debug_log = v))
+              }
+              title="输出详细审核调试日志"
+              hint="在 Cloudflare Workers Logs 中打印送审详情与 QQ API 调用结果。"
+            />
           </div>
         </div>
       )}

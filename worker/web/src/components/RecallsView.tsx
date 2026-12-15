@@ -56,12 +56,10 @@ export function RecallsView() {
     <div>
       <div className="page-header">
         <div>
-          <h1>延时撤回队列（外部 Cron Trigger）</h1>
+          <h1>延时撤回队列</h1>
           <div className="page-sub">
-            外部定时服务每 15~60 秒请求{" "}
-            <code className="mono">POST /api/cron/tick</code>（携带{" "}
-            <code className="mono">Authorization: Bearer &lt;CRON_SECRET&gt;</code>
-            ）即可消费本队列
+            外部定时服务周期请求 <code>POST /api/cron/tick</code>（携带{" "}
+            <code>Authorization: Bearer &lt;CRON_SECRET&gt;</code>）消费本队列
           </div>
         </div>
         <div className="row">
@@ -73,7 +71,7 @@ export function RecallsView() {
             onClick={triggerNow}
             disabled={running}
           >
-            <Play size={14} /> {running ? "执行中..." : "立即触发一次 Tick"}
+            <Play size={14} /> {running ? "执行中..." : "立即触发 Tick"}
           </button>
         </div>
       </div>
@@ -83,7 +81,7 @@ export function RecallsView() {
 
       <div className="card">
         <div className="table-wrap">
-          <table>
+          <table className="responsive-table">
             <thead>
               <tr>
                 <th>ID</th>
@@ -98,20 +96,30 @@ export function RecallsView() {
             <tbody>
               {items.length === 0 ? (
                 <tr>
-                  <td colSpan={7} style={{ textAlign: "center", color: "#93a3c7" }}>
+                  <td colSpan={7} className="empty-cell text-muted">
                     队列为空
                   </td>
                 </tr>
               ) : (
                 items.map((item) => (
                   <tr key={item.id}>
-                    <td className="mono">#{item.id}</td>
-                    <td>{statusBadge(item.status)}</td>
-                    <td className="mono">{item.group_openid}</td>
-                    <td className="mono">{item.message_id}</td>
-                    <td className="mono">{formatTime(item.recall_at)}</td>
-                    <td>{item.attempts}</td>
-                    <td className="hint">{item.last_error || "-"}</td>
+                    <td data-label="ID" className="mono">
+                      #{item.id}
+                    </td>
+                    <td data-label="状态">{statusBadge(item.status)}</td>
+                    <td data-label="群 OpenID" className="mono">
+                      {item.group_openid}
+                    </td>
+                    <td data-label="消息 ID" className="mono">
+                      {item.message_id}
+                    </td>
+                    <td data-label="计划撤回时间" className="mono">
+                      {formatTime(item.recall_at)}
+                    </td>
+                    <td data-label="尝试次数">{item.attempts}</td>
+                    <td data-label="错误信息" className="hint">
+                      {item.last_error || "-"}
+                    </td>
                   </tr>
                 ))
               )}

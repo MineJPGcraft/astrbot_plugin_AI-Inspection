@@ -1,6 +1,7 @@
 name = "ai-inspection-worker"
 main = "src/index.ts"
 compatibility_date = "2025-11-01"
+keep_vars = true
 
 [assets]
 directory = "./public"
@@ -15,9 +16,10 @@ database_name = "ai-inspection-db"
 database_id = "54691ccf-3ca1-4e11-8350-c544ceebfb7b"
 migrations_dir = "migrations"
 
-[vars]
-# 生产环境保持为 "true"；仅在本地联调无签名请求时可临时设为 "false"
-VERIFY_QQ_SIGNATURE = "true"
+# 云端变量由 Cloudflare Dashboard 维护（keep_vars = true 保证部署时不覆盖或删除云端变量）
+# 如未在云端设置 VERIFY_QQ_SIGNATURE，代码默认按 "true" 强制验签。
+# [vars]
+# VERIFY_QQ_SIGNATURE = "true"
 # 敏感密钥请勿直接写入 wrangler.toml，请使用 `wrangler secret put` 设置：
 #   QQ_APP_ID        - QQ 官方机器人 AppID
 #   QQ_APP_SECRET    - QQ 官方机器人 AppSecret

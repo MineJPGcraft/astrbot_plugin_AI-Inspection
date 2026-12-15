@@ -45,7 +45,7 @@ export function LogsView() {
       <div className="page-header">
         <div>
           <h1>审计日志</h1>
-          <div className="page-sub">持久化存储在 D1 的全部违规拦截记录</div>
+          <div className="page-sub">持久化存储在 D1 的全部违规拦截记录（共 {total} 条）</div>
         </div>
         <button className="btn" onClick={() => load(page)} disabled={loading}>
           <RefreshCw size={14} /> 刷新
@@ -53,24 +53,21 @@ export function LogsView() {
       </div>
 
       <div className="card">
-        <div className="row">
+        <div className="filter-grid">
           <input
             className="input"
-            style={{ width: 220 }}
             placeholder="按 group_openid 筛选"
             value={groupOpenid}
             onChange={(e) => setGroupOpenid(e.target.value)}
           />
           <input
             className="input"
-            style={{ width: 220 }}
             placeholder="按 member_openid 筛选"
             value={memberOpenid}
             onChange={(e) => setMemberOpenid(e.target.value)}
           />
           <select
             className="select"
-            style={{ width: 150 }}
             value={source}
             onChange={(e) => setSource(e.target.value)}
           >
@@ -81,7 +78,7 @@ export function LogsView() {
             <option value="llm_text">LLM 纯文本兜底</option>
           </select>
           <button
-            className="btn btn-primary"
+            className="btn btn-primary mobile-full-btn"
             onClick={() => {
               setPage(1);
               void load(1);
@@ -89,8 +86,6 @@ export function LogsView() {
           >
             <Search size={14} /> 查询
           </button>
-          <div className="spacer" />
-          <span className="hint">共 {total} 条记录</span>
         </div>
       </div>
 
@@ -98,7 +93,7 @@ export function LogsView() {
 
       <div className="card">
         <div className="table-wrap">
-          <table>
+          <table className="responsive-table">
             <thead>
               <tr>
                 <th>时间</th>
@@ -111,17 +106,21 @@ export function LogsView() {
             <tbody>
               {items.length === 0 ? (
                 <tr>
-                  <td colSpan={5} style={{ textAlign: "center", color: "#93a3c7" }}>
+                  <td colSpan={5} className="empty-cell text-muted">
                     暂无匹配记录
                   </td>
                 </tr>
               ) : (
                 items.map((log) => (
                   <tr key={log.id}>
-                    <td className="mono" style={{ whiteSpace: "nowrap" }}>
+                    <td
+                      data-label="时间"
+                      className="mono"
+                      style={{ whiteSpace: "nowrap" }}
+                    >
                       {formatTime(log.created_at)}
                     </td>
-                    <td>
+                    <td data-label="群 / 成员">
                       <div>
                         {log.sender_name}{" "}
                         {log.member_role !== "member" && (
@@ -133,16 +132,18 @@ export function LogsView() {
                       <div className="hint mono">成员: {log.member_openid}</div>
                       <div className="hint mono">群: {log.group_openid}</div>
                     </td>
-                    <td>
-                      <span className="badge badge-danger">
-                        {log.category_name}
-                      </span>
+                    <td data-label="分类与来源">
+                      <div>
+                        <span className="badge badge-danger">
+                          {log.category_name}
+                        </span>
+                      </div>
                       <div className="hint mono">
                         {log.category_key} · {(log.confidence * 100).toFixed(0)}%
                       </div>
                       <div className="hint">来源: {log.source}</div>
                     </td>
-                    <td>
+                    <td data-label="执行与接口状态">
                       {log.is_privileged ? (
                         <span className="badge badge-warn">
                           {log.punishment_skipped_reason}
@@ -153,7 +154,12 @@ export function LogsView() {
                             <span
                               className={`badge ${log.recalled ? "badge-ok" : "badge-info"}`}
                             >
-                              撤回: {log.recalled ? "成功" : log.recall_error ? "失败" : "否"}
+                              撤回:{" "}
+                              {log.recalled
+                                ? "成功"
+                                : log.recall_error
+                                  ? "失败"
+                                  : "否"}
                             </span>
                             <span
                               className={`badge ${log.muted ? "badge-warn" : "badge-info"}`}
@@ -172,15 +178,19 @@ export function LogsView() {
                             ) : null}
                           </div>
                           {log.recall_error && (
-                            <div className="hint">撤回错误: {log.recall_error}</div>
+                            <div className="hint">
+                              撤回错误: {log.recall_error}
+                            </div>
                           )}
                           {log.mute_error && (
-                            <div className="hint">禁言错误: {log.mute_error}</div>
+                            <div className="hint">
+                              禁言错误: {log.mute_error}
+                            </div>
                           )}
                         </>
                       )}
                     </td>
-                    <td style={{ maxWidth: 320 }}>
+                    <td data-label="摘要与原因">
                       <div>{log.message_preview}</div>
                       <div className="hint">理由：{log.reason}</div>
                     </td>
