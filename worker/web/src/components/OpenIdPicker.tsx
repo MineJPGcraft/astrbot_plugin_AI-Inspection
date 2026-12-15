@@ -14,6 +14,7 @@ import {
   getEntityDisplayName,
   type QQEntityRow,
   type QQEntityType,
+  type QQGroupMembership,
   shortOpenid,
 } from "../api";
 
@@ -28,6 +29,48 @@ export const ROLE_LABELS: Record<string, string> = {
   admin: "群管",
   member: "成员",
 };
+
+export function getMemberMemberships(entity: QQEntityRow): QQGroupMembership[] {
+  if (entity.entity_type !== "group_member") return [];
+  if (Array.isArray(entity.memberships) && entity.memberships.length > 0) {
+    return entity.memberships;
+  }
+  if (entity.last_group_openid) {
+    return [
+      {
+        group_openid: entity.last_group_openid,
+        member_openid: entity.openid,
+        role: entity.last_role || "member",
+        member_name: entity.name,
+        last_preview: entity.last_preview,
+        message_count: entity.message_count,
+        first_seen_at: entity.first_seen_at,
+        last_seen_at: entity.last_seen_at,
+      },
+    ];
+  }
+  return [];
+}
+
+export function getMembershipInGroup(
+  entity: QQEntityRow | undefined,
+  groupOpenid: string | undefined
+): QQGroupMembership | undefined {
+  const gid = String(groupOpenid ?? "").trim();
+  if (!entity || !gid) return undefined;
+  return getMemberMemberships(entity).find((m) => m.group_openid === gid);
+}
+
+export function buildGroupNameMap(entities: QQEntityRow[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const e of entities) {
+    if (e.entity_type === "group") {
+      const name = getEntityDisplayName(e);
+      if (name) map.set(e.openid, name);
+    }
+  }
+  return map;
+}
 
 export function findEntityByOpenid(
   entities: QQEntityRow[],
@@ -47,10 +90,91 @@ export function findEntityByOpenid(
   return entities.find((e) => e.openid === clean);
 }
 
+export function getRoleBadgeClass(role: string): string {
+  if (role === "owner") return "badge-danger";
+  if (role === "admin") return "badge-warn";
+  return "badge-info";
+}
+
+export function MemberRoleBadges({
+  entity,
+  groupNameMap,
+  contextGroupOpenid,
+  maxGroups = 3,
+}: {
+  entity: QQEntityRow;
+  groupNameMap: Map<string, string>;
+  contextGroupOpenid?: string;
+  maxGroups?: number;
+}) {
+  if (entity.entity_type !== "group_member") return null;
+  const memberships = getMemberMemberships(entity);
+  if (memberships.length === 0) return null;
+
+  const ctxGid = String(contextGroupOpenid ?? "").trim();
+  if (ctxGid) {
+    const inGroup = memberships.find((m) => m.group_openid === ctxGid);
+    if (inGroup) {
+      const roleLabel = ROLE_LABELS[inGroup.role] ?? inGroup.role;
+      return (
+        <span
+          className={`badge ${
+            inGroup.role === "owner"
+              ? "badge-danger"
+              : inGroup.role === "admin"
+                ? "badge-warn"
+                : "badge-ok"
+          }`}
+          title={`在所选群中的角色：${roleLabel}`}
+        >
+          当前群 · {roleLabel}
+        </span>
+      );
+    }
+    return (
+      <span className="badge badge-info" title="该成员在所选群暂无发言记录">
+        其他群成员
+      </span>
+    );
+  }
+
+  // Global context (no specific group selected): ALWAYS pair role with group name
+  // because the same user may be an admin in Group A and a normal member in Group B.
+  const visible = memberships.slice(0, maxGroups);
+  const rest = memberships.length - visible.length;
+  const fullSummary = memberships
+    .map((m) => {
+      const gLabel =
+        groupNameMap.get(m.group_openid) || shortOpenid(m.group_openid);
+      const rLabel = ROLE_LABELS[m.role] ?? m.role;
+      return `${gLabel}: ${rLabel}`;
+    })
+    .join(" / ");
+
+  return (
+    <span className="openid-role-list" title={fullSummary}>
+      {visible.map((m) => {
+        const gLabel =
+          groupNameMap.get(m.group_openid) || shortOpenid(m.group_openid);
+        const rLabel = ROLE_LABELS[m.role] ?? m.role;
+        return (
+          <span
+            key={m.group_openid}
+            className={`badge ${getRoleBadgeClass(m.role)}`}
+          >
+            {gLabel}: {rLabel}
+          </span>
+        );
+      })}
+      {rest > 0 && <span className="badge badge-info">+{rest}群</span>}
+    </span>
+  );
+}
+
 export function formatEntityDisplay(
   entity: QQEntityRow,
-  groupNameMap?: Map<string, string>
-): { title: string; subtitle: string } {
+  contextGroupOpenid?: string
+): { title: string; subtitle: string; preview: string } {
   const display = getEntityDisplayName(entity);
   const defaultTitle =
     entity.entity_type === "group"
@@ -64,13 +188,16 @@ export function formatEntityDisplay(
   if (entity.alias && entity.name && entity.alias !== entity.name) {
     subParts.unshift(`原名: ${entity.name}`);
   }
-  if (entity.entity_type === "group_member" && entity.last_group_openid) {
-    const gLabel =
-      groupNameMap?.get(entity.last_group_openid) ||
-      shortOpenid(entity.last_group_openid);
-    subParts.push(`群: ${gLabel}`);
+
+  let preview = entity.last_preview;
+  if (entity.entity_type === "group_member" && contextGroupOpenid) {
+    const ms = getMembershipInGroup(entity, contextGroupOpenid);
+    if (ms?.last_preview) {
+      preview = ms.last_preview;
+    }
   }
-  return { title, subtitle: subParts.join(" · ") };
+
+  return { title, subtitle: subParts.join(" · "), preview };
 }
 
 function EntityIcon({ type }: { type: QQEntityType }) {
@@ -79,50 +206,78 @@ function EntityIcon({ type }: { type: QQEntityType }) {
   return <User size={13} />;
 }
 
-function buildGroupNameMap(entities: QQEntityRow[]): Map<string, string> {
-  const map = new Map<string, string>();
-  for (const e of entities) {
-    if (e.entity_type === "group") {
-      const name = getEntityDisplayName(e);
-      if (name) map.set(e.openid, name);
-    }
-  }
-  return map;
-}
-
-function filterAndSortEntities(
-  entities: QQEntityRow[],
-  allowedTypes: QQEntityType[],
-  query: string,
-  preferGroupOpenid?: string
-): QQEntityRow[] {
+function filterAndSortEntities(params: {
+  entities: QQEntityRow[];
+  allowedTypes: QQEntityType[];
+  query: string;
+  filterGroupOpenid?: string;
+  preferGroupOpenid?: string;
+}): QQEntityRow[] {
+  const {
+    entities,
+    allowedTypes,
+    query,
+    filterGroupOpenid,
+    preferGroupOpenid,
+  } = params;
   const typeSet = new Set(allowedTypes);
   const q = query.trim().toLowerCase();
   const groupNameMap = buildGroupNameMap(entities);
+  const activeGroup = String(filterGroupOpenid ?? "").trim();
+  const priorityGroup = activeGroup || String(preferGroupOpenid ?? "").trim();
 
-  // When multiple user types are allowed (e.g. bot_admins), deduplicate identical openids
-  // keeping the first matching allowedTypes priority.
   const filtered = entities.filter((e) => {
     if (!typeSet.has(e.entity_type)) return false;
+
+    if (activeGroup && e.entity_type === "group_member") {
+      const memberships = getMemberMemberships(e);
+      if (!memberships.some((m) => m.group_openid === activeGroup)) {
+        return false;
+      }
+    } else if (activeGroup && e.entity_type !== "group_member") {
+      // When filtering by a specific group, hide non-member entities (e.g. c2c_user)
+      return false;
+    }
+
     if (!q) return true;
-    const gName = e.last_group_openid
-      ? groupNameMap.get(e.last_group_openid) ?? ""
-      : "";
-    return (
+
+    if (
       e.openid.toLowerCase().includes(q) ||
       e.name.toLowerCase().includes(q) ||
       e.alias.toLowerCase().includes(q) ||
-      e.last_preview.toLowerCase().includes(q) ||
-      e.last_group_openid.toLowerCase().includes(q) ||
-      gName.toLowerCase().includes(q)
-    );
+      e.last_preview.toLowerCase().includes(q)
+    ) {
+      return true;
+    }
+
+    if (e.entity_type === "group_member") {
+      const memberships = getMemberMemberships(e);
+      return memberships.some((m) => {
+        const gName = (groupNameMap.get(m.group_openid) ?? "").toLowerCase();
+        const roleLabel = (ROLE_LABELS[m.role] ?? m.role).toLowerCase();
+        return (
+          m.group_openid.toLowerCase().includes(q) ||
+          gName.includes(q) ||
+          m.role.toLowerCase().includes(q) ||
+          roleLabel.includes(q) ||
+          m.last_preview.toLowerCase().includes(q)
+        );
+      });
+    }
+
+    return false;
   });
 
   return [...filtered].sort((a, b) => {
-    if (preferGroupOpenid) {
-      const aMatch = a.last_group_openid === preferGroupOpenid ? 1 : 0;
-      const bMatch = b.last_group_openid === preferGroupOpenid ? 1 : 0;
+    if (priorityGroup) {
+      const aMs = getMembershipInGroup(a, priorityGroup);
+      const bMs = getMembershipInGroup(b, priorityGroup);
+      const aMatch = aMs ? 1 : 0;
+      const bMatch = bMs ? 1 : 0;
       if (aMatch !== bMatch) return bMatch - aMatch;
+      if (aMs && bMs && aMs.last_seen_at !== bMs.last_seen_at) {
+        return bMs.last_seen_at - aMs.last_seen_at;
+      }
     }
     return b.last_seen_at - a.last_seen_at;
   });
@@ -151,6 +306,8 @@ export function OpenIdSingleSelect({
 }: OpenIdSingleSelectProps) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [groupFilter, setGroupFilter] = useState<string>("");
+  const [onlyPreferGroup, setOnlyPreferGroup] = useState(true);
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -169,15 +326,50 @@ export function OpenIdSingleSelect({
   }, [open]);
 
   const groupNameMap = useMemo(() => buildGroupNameMap(entities), [entities]);
+  const knownGroups = useMemo(
+    () => entities.filter((e) => e.entity_type === "group"),
+    [entities]
+  );
+
+  const supportsGroupFilter =
+    allowedTypes.includes("group_member") && knownGroups.length > 0;
+  const trimmedPreferGroup = String(preferGroupOpenid ?? "").trim();
+
+  // Check if preferred group has any recorded members; if not, don't hide everyone
+  const preferGroupMemberCount = useMemo(() => {
+    if (!trimmedPreferGroup) return 0;
+    return entities.filter(
+      (e) =>
+        e.entity_type === "group_member" &&
+        Boolean(getMembershipInGroup(e, trimmedPreferGroup))
+    ).length;
+  }, [entities, trimmedPreferGroup]);
+
+  const effectiveFilterGroup = trimmedPreferGroup
+    ? onlyPreferGroup && preferGroupMemberCount > 0
+      ? trimmedPreferGroup
+      : ""
+    : groupFilter;
+
+  const effectiveContextGroup = trimmedPreferGroup || groupFilter;
+
   const options = useMemo(
     () =>
-      filterAndSortEntities(
+      filterAndSortEntities({
         entities,
         allowedTypes,
-        open ? search : "",
-        preferGroupOpenid
-      ),
-    [entities, allowedTypes, open, search, preferGroupOpenid]
+        query: open ? search : "",
+        filterGroupOpenid: effectiveFilterGroup,
+        preferGroupOpenid: trimmedPreferGroup,
+      }),
+    [
+      entities,
+      allowedTypes,
+      open,
+      search,
+      effectiveFilterGroup,
+      trimmedPreferGroup,
+    ]
   );
 
   const matched = useMemo(
@@ -186,6 +378,9 @@ export function OpenIdSingleSelect({
   );
   const matchedName = getEntityDisplayName(matched);
   const showTypeBadge = allowedTypes.length > 1;
+  const preferGroupLabel = trimmedPreferGroup
+    ? groupNameMap.get(trimmedPreferGroup) || shortOpenid(trimmedPreferGroup)
+    : "";
 
   return (
     <div className="openid-picker" ref={containerRef}>
@@ -235,15 +430,16 @@ export function OpenIdSingleSelect({
         </div>
       </div>
 
-      {matched && matchedName && (
+      {matched && (matchedName || matched.entity_type === "group_member") && (
         <div className="openid-matched-hint">
           <EntityIcon type={matched.entity_type} />
-          <span>{matchedName}</span>
-          {matched.last_role && matched.last_role !== "member" && (
-            <span className="badge badge-warn">
-              {ROLE_LABELS[matched.last_role] ?? matched.last_role}
-            </span>
-          )}
+          <span>{matchedName || "未命名"}</span>
+          <MemberRoleBadges
+            entity={matched}
+            groupNameMap={groupNameMap}
+            contextGroupOpenid={trimmedPreferGroup}
+            maxGroups={2}
+          />
         </div>
       )}
 
@@ -252,7 +448,7 @@ export function OpenIdSingleSelect({
           <div className="openid-dropdown-search">
             <input
               className="input openid-search-input"
-              placeholder="按备注名 / 昵称 / OpenID / 最近消息筛选..."
+              placeholder="按群名 / 备注 / 昵称 / 角色 / OpenID 搜索..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               onKeyDown={(e) => {
@@ -262,20 +458,66 @@ export function OpenIdSingleSelect({
                 }
               }}
             />
+
+            {supportsGroupFilter && trimmedPreferGroup && (
+              <div className="openid-group-bar">
+                <button
+                  type="button"
+                  className={`openid-filter-pill ${
+                    onlyPreferGroup && preferGroupMemberCount > 0 ? "active" : ""
+                  }`}
+                  disabled={preferGroupMemberCount === 0}
+                  onClick={() => setOnlyPreferGroup(true)}
+                >
+                  仅当前群 {preferGroupLabel} ({preferGroupMemberCount})
+                </button>
+                <button
+                  type="button"
+                  className={`openid-filter-pill ${
+                    !onlyPreferGroup || preferGroupMemberCount === 0
+                      ? "active"
+                      : ""
+                  }`}
+                  onClick={() => setOnlyPreferGroup(false)}
+                >
+                  全部成员
+                </button>
+              </div>
+            )}
+
+            {supportsGroupFilter && !trimmedPreferGroup && (
+              <div className="openid-group-bar">
+                <select
+                  className="select openid-group-select"
+                  value={groupFilter}
+                  onChange={(e) => setGroupFilter(e.target.value)}
+                  aria-label="按群筛选成员"
+                >
+                  <option value="">按群筛选：全部历史记录</option>
+                  {knownGroups.map((g) => {
+                    const label =
+                      getEntityDisplayName(g) || shortOpenid(g.openid);
+                    return (
+                      <option key={g.openid} value={g.openid}>
+                        仅看群「{label}」成员
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+            )}
           </div>
+
           <div className="openid-dropdown-list">
             {options.length === 0 ? (
               <div className="openid-dropdown-empty">{emptyHint}</div>
             ) : (
               options.map((entity) => {
                 const selected = value.trim() === entity.openid;
-                const { title, subtitle } = formatEntityDisplay(
+                const { title, subtitle, preview } = formatEntityDisplay(
                   entity,
-                  groupNameMap
+                  effectiveContextGroup
                 );
-                const isSameGroup =
-                  Boolean(preferGroupOpenid) &&
-                  entity.last_group_openid === preferGroupOpenid;
                 return (
                   <button
                     key={`${entity.entity_type}:${entity.openid}`}
@@ -299,19 +541,20 @@ export function OpenIdSingleSelect({
                             {ENTITY_TYPE_LABELS[entity.entity_type]}
                           </span>
                         )}
-                        {entity.last_role && entity.last_role !== "member" && (
-                          <span className="badge badge-warn">
-                            {ROLE_LABELS[entity.last_role] ?? entity.last_role}
-                          </span>
-                        )}
-                        {isSameGroup && (
-                          <span className="badge badge-ok">当前群</span>
-                        )}
                       </div>
+                      {entity.entity_type === "group_member" && (
+                        <div className="openid-option-roles">
+                          <MemberRoleBadges
+                            entity={entity}
+                            groupNameMap={groupNameMap}
+                            contextGroupOpenid={effectiveContextGroup}
+                          />
+                        </div>
+                      )}
                       <div className="openid-option-sub mono">{subtitle}</div>
-                      {entity.last_preview && (
+                      {preview && (
                         <div className="openid-option-preview">
-                          最近：{entity.last_preview}
+                          最近：{preview}
                         </div>
                       )}
                     </div>
@@ -350,6 +593,7 @@ export function OpenIdMultiSelect({
 }: OpenIdMultiSelectProps) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [groupFilter, setGroupFilter] = useState("");
   const [rawMode, setRawMode] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -368,10 +612,23 @@ export function OpenIdMultiSelect({
   }, [open]);
 
   const groupNameMap = useMemo(() => buildGroupNameMap(entities), [entities]);
+  const knownGroups = useMemo(
+    () => entities.filter((e) => e.entity_type === "group"),
+    [entities]
+  );
+  const supportsGroupFilter =
+    allowedTypes.includes("group_member") && knownGroups.length > 0;
+
   const selectedSet = useMemo(() => new Set(values), [values]);
   const options = useMemo(
-    () => filterAndSortEntities(entities, allowedTypes, search),
-    [entities, allowedTypes, search]
+    () =>
+      filterAndSortEntities({
+        entities,
+        allowedTypes,
+        query: search,
+        filterGroupOpenid: groupFilter,
+      }),
+    [entities, allowedTypes, search, groupFilter]
   );
 
   const toggleValue = (openid: string) => {
@@ -460,8 +717,18 @@ export function OpenIdMultiSelect({
           {values.map((id) => {
             const entity = findEntityByOpenid(entities, id, allowedTypes);
             const label = getEntityDisplayName(entity);
+            const memberships = entity ? getMemberMemberships(entity) : [];
+            const chipTitle =
+              memberships.length > 0
+                ? `${id}\n${memberships
+                    .map(
+                      (m) =>
+                        `${groupNameMap.get(m.group_openid) || shortOpenid(m.group_openid)}: ${ROLE_LABELS[m.role] ?? m.role}`
+                    )
+                    .join(" / ")}`
+                : id;
             return (
-              <span key={id} className="openid-chip" title={id}>
+              <span key={id} className="openid-chip" title={chipTitle}>
                 {entity && <EntityIcon type={entity.entity_type} />}
                 {label ? (
                   <>
@@ -531,6 +798,28 @@ export function OpenIdMultiSelect({
 
         {open && (
           <div className="openid-dropdown" role="listbox">
+            {supportsGroupFilter && (
+              <div className="openid-dropdown-search">
+                <select
+                  className="select openid-group-select"
+                  value={groupFilter}
+                  onChange={(e) => setGroupFilter(e.target.value)}
+                  aria-label="按群筛选成员"
+                >
+                  <option value="">按群筛选：全部历史记录</option>
+                  {knownGroups.map((g) => {
+                    const label =
+                      getEntityDisplayName(g) || shortOpenid(g.openid);
+                    return (
+                      <option key={g.openid} value={g.openid}>
+                        仅看群「{label}」成员
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+            )}
+
             <div className="openid-dropdown-list">
               {canQuickAddManual && (
                 <button
@@ -553,9 +842,9 @@ export function OpenIdMultiSelect({
               ) : (
                 options.map((entity) => {
                   const selected = selectedSet.has(entity.openid);
-                  const { title, subtitle } = formatEntityDisplay(
+                  const { title, subtitle, preview } = formatEntityDisplay(
                     entity,
-                    groupNameMap
+                    groupFilter
                   );
                   return (
                     <button
@@ -575,16 +864,20 @@ export function OpenIdMultiSelect({
                               {ENTITY_TYPE_LABELS[entity.entity_type]}
                             </span>
                           )}
-                          {entity.last_role && entity.last_role !== "member" && (
-                            <span className="badge badge-warn">
-                              {ROLE_LABELS[entity.last_role] ?? entity.last_role}
-                            </span>
-                          )}
                         </div>
+                        {entity.entity_type === "group_member" && (
+                          <div className="openid-option-roles">
+                            <MemberRoleBadges
+                              entity={entity}
+                              groupNameMap={groupNameMap}
+                              contextGroupOpenid={groupFilter}
+                            />
+                          </div>
+                        )}
                         <div className="openid-option-sub mono">{subtitle}</div>
-                        {entity.last_preview && (
+                        {preview && (
                           <div className="openid-option-preview">
-                            最近：{entity.last_preview}
+                            最近：{preview}
                           </div>
                         )}
                       </div>

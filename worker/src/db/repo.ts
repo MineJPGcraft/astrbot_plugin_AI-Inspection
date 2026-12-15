@@ -7,6 +7,7 @@ import type {
   PendingRecallRow,
   QQEntityRow,
   QQEntityType,
+  QQGroupMembership,
   RuntimeStats,
   ViolationLogRow,
 } from "../types";
@@ -566,6 +567,96 @@ export class D1Repository {
       );
   }
 
+  async getEntity(
+    entityType: QQEntityType,
+    openid: string
+  ): Promise<QQEntityRow | null> {
+    const cleanId = openid.trim();
+    if (!cleanId) return null;
+    const db = await this.ensureSchema();
+    const row = await db
+      .prepare(
+        "SELECT * FROM qq_entities WHERE entity_type = ? AND openid = ?"
+      )
+      .bind(entityType, cleanId)
+      .first<QQEntityRow>();
+    return row ?? null;
+  }
+
+  async updateEntityName(
+    entityType: QQEntityType,
+    openid: string,
+    name: string,
+    nowMs = Date.now()
+  ): Promise<void> {
+    const cleanId = openid.trim();
+    const cleanName = name.trim().slice(0, 80);
+    if (!cleanId || !cleanName || cleanName === cleanId) return;
+    const db = await this.ensureSchema();
+    await db
+      .prepare(
+        `INSERT INTO qq_entities (
+          entity_type, openid, name, alias, last_group_openid, last_role,
+          last_preview, message_count, first_seen_at, last_seen_at
+        ) VALUES (?, ?, ?, '', '', '', '', 0, ?, ?)
+        ON CONFLICT(entity_type, openid) DO UPDATE SET
+          name = excluded.name`
+      )
+      .bind(entityType, cleanId, cleanName, nowMs, nowMs)
+      .run();
+  }
+
+  async updateGroupMemberMeta(params: {
+    groupOpenid: string;
+    memberOpenid: string;
+    memberName?: string;
+    memberRole?: string;
+    nowMs?: number;
+  }): Promise<void> {
+    const groupOpenid = params.groupOpenid.trim();
+    const memberOpenid = params.memberOpenid.trim();
+    if (!groupOpenid || !memberOpenid) return;
+    const db = await this.ensureSchema();
+    const nowMs = params.nowMs ?? Date.now();
+    const rawName = String(params.memberName ?? "").trim();
+    const cleanName =
+      rawName && rawName !== memberOpenid ? rawName.slice(0, 80) : "";
+    const cleanRole = String(params.memberRole ?? "").trim();
+
+    const stmts: D1PreparedStatement[] = [
+      db
+        .prepare(
+          `INSERT INTO qq_group_memberships (
+            group_openid, member_openid, role, member_name, last_preview,
+            message_count, first_seen_at, last_seen_at
+          ) VALUES (?, ?, ?, ?, '', 0, ?, ?)
+          ON CONFLICT(group_openid, member_openid) DO UPDATE SET
+            role = CASE WHEN excluded.role != '' THEN excluded.role ELSE qq_group_memberships.role END,
+            member_name = CASE WHEN excluded.member_name != '' THEN excluded.member_name ELSE qq_group_memberships.member_name END`
+        )
+        .bind(
+          groupOpenid,
+          memberOpenid,
+          cleanRole || "member",
+          cleanName,
+          nowMs,
+          nowMs
+        ),
+    ];
+
+    if (cleanName) {
+      stmts.push(
+        db
+          .prepare(
+            `UPDATE qq_entities SET name = ? WHERE entity_type = 'group_member' AND openid = ?`
+          )
+          .bind(cleanName, memberOpenid)
+      );
+    }
+
+    await db.batch(stmts);
+  }
+
   async upsertEntity(item: QQEntityUpsert): Promise<void> {
     if (!item.openid.trim()) return;
     const db = await this.ensureSchema();
@@ -607,17 +698,53 @@ export class D1Repository {
     }
 
     if (memberOpenid) {
+      const rawName = String(params.memberName ?? "").trim();
+      const cleanName =
+        rawName && rawName !== memberOpenid ? rawName.slice(0, 80) : "";
+      const cleanRole = String(params.memberRole ?? "").trim();
+      const cleanPreview = String(params.preview ?? "")
+        .trim()
+        .replace(/\s+/g, " ")
+        .slice(0, 60);
+
       stmts.push(
         this.buildEntityUpsertStatement(db, {
           entity_type: "group_member",
           openid: memberOpenid,
-          name: params.memberName ?? "",
+          name: cleanName,
           last_group_openid: groupOpenid,
-          last_role: params.memberRole ?? "",
-          last_preview: params.preview ?? "",
+          last_role: cleanRole,
+          last_preview: cleanPreview,
           nowMs,
         })
       );
+
+      if (groupOpenid) {
+        stmts.push(
+          db
+            .prepare(
+              `INSERT INTO qq_group_memberships (
+                group_openid, member_openid, role, member_name, last_preview,
+                message_count, first_seen_at, last_seen_at
+              ) VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+              ON CONFLICT(group_openid, member_openid) DO UPDATE SET
+                role = CASE WHEN excluded.role != '' THEN excluded.role ELSE qq_group_memberships.role END,
+                member_name = CASE WHEN excluded.member_name != '' THEN excluded.member_name ELSE qq_group_memberships.member_name END,
+                last_preview = CASE WHEN excluded.last_preview != '' THEN excluded.last_preview ELSE qq_group_memberships.last_preview END,
+                message_count = qq_group_memberships.message_count + 1,
+                last_seen_at = CASE WHEN excluded.last_seen_at > qq_group_memberships.last_seen_at THEN excluded.last_seen_at ELSE qq_group_memberships.last_seen_at END`
+            )
+            .bind(
+              groupOpenid,
+              memberOpenid,
+              cleanRole || "member",
+              cleanName,
+              cleanPreview,
+              nowMs,
+              nowMs
+            )
+        );
+      }
     }
 
     if (stmts.length > 0) {
@@ -733,6 +860,59 @@ export class D1Repository {
           WHERE member_openid != ''
           GROUP BY member_openid`
         ),
+        db.prepare(
+          `INSERT OR IGNORE INTO qq_group_memberships (
+            group_openid, member_openid, role, member_name, last_preview,
+            message_count, first_seen_at, last_seen_at
+          )
+          SELECT
+            group_openid,
+            member_openid,
+            MAX(member_role),
+            CASE WHEN MAX(sender_name) != member_openid AND MAX(sender_name) != '群成员' THEN MAX(sender_name) ELSE '' END,
+            '',
+            COUNT(*),
+            MIN(created_at),
+            MAX(created_at)
+          FROM violation_logs
+          WHERE group_openid != '' AND member_openid != ''
+          GROUP BY group_openid, member_openid`
+        ),
+        db.prepare(
+          `INSERT OR IGNORE INTO qq_group_memberships (
+            group_openid, member_openid, role, member_name, last_preview,
+            message_count, first_seen_at, last_seen_at
+          )
+          SELECT
+            group_openid,
+            sender_id,
+            'member',
+            CASE WHEN MAX(sender_name) != sender_id AND MAX(sender_name) != '群成员' THEN MAX(sender_name) ELSE '' END,
+            '',
+            COUNT(*),
+            MIN(created_at),
+            MAX(created_at)
+          FROM group_messages
+          WHERE group_openid != '' AND sender_id != ''
+          GROUP BY group_openid, sender_id`
+        ),
+        db.prepare(
+          `INSERT OR IGNORE INTO qq_group_memberships (
+            group_openid, member_openid, role, member_name, last_preview,
+            message_count, first_seen_at, last_seen_at
+          )
+          SELECT
+            last_group_openid,
+            openid,
+            CASE WHEN last_role != '' THEN last_role ELSE 'member' END,
+            name,
+            last_preview,
+            message_count,
+            first_seen_at,
+            last_seen_at
+          FROM qq_entities
+          WHERE entity_type = 'group_member' AND last_group_openid != ''`
+        ),
       ]);
     } catch (err) {
       backfilledDbs.delete(db);
@@ -770,7 +950,28 @@ export class D1Repository {
       .bind(...params, limit)
       .all<QQEntityRow>();
 
-    return results ?? [];
+    const rows = results ?? [];
+    const hasMembers = rows.some((r) => r.entity_type === "group_member");
+    if (hasMembers) {
+      const { results: msRows } = await db
+        .prepare(
+          "SELECT * FROM qq_group_memberships ORDER BY last_seen_at DESC"
+        )
+        .all<QQGroupMembership>();
+      const byMember = new Map<string, QQGroupMembership[]>();
+      for (const ms of msRows ?? []) {
+        const list = byMember.get(ms.member_openid) ?? [];
+        list.push(ms);
+        byMember.set(ms.member_openid, list);
+      }
+      for (const row of rows) {
+        if (row.entity_type === "group_member") {
+          row.memberships = byMember.get(row.openid) ?? [];
+        }
+      }
+    }
+
+    return rows;
   }
 
   async updateEntityAlias(
@@ -811,10 +1012,25 @@ export class D1Repository {
     const cleanId = openid.trim();
     if (!cleanId) return false;
     const db = await this.ensureSchema();
-    const res = await db
-      .prepare("DELETE FROM qq_entities WHERE entity_type = ? AND openid = ?")
-      .bind(entityType, cleanId)
-      .run();
-    return (res.meta?.changes ?? 0) > 0;
+    const stmts: D1PreparedStatement[] = [
+      db
+        .prepare("DELETE FROM qq_entities WHERE entity_type = ? AND openid = ?")
+        .bind(entityType, cleanId),
+    ];
+    if (entityType === "group") {
+      stmts.push(
+        db
+          .prepare("DELETE FROM qq_group_memberships WHERE group_openid = ?")
+          .bind(cleanId)
+      );
+    } else if (entityType === "group_member") {
+      stmts.push(
+        db
+          .prepare("DELETE FROM qq_group_memberships WHERE member_openid = ?")
+          .bind(cleanId)
+      );
+    }
+    const [delRes] = await db.batch(stmts);
+    return (delRes?.meta?.changes ?? 0) > 0;
   }
 }

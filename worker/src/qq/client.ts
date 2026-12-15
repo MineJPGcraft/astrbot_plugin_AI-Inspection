@@ -138,7 +138,8 @@ export class QQOfficialClient {
     env: Env,
     method: string,
     path: string,
-    jsonBody?: Record<string, unknown>
+    jsonBody?: Record<string, unknown>,
+    options?: { includeUnionAppid?: boolean }
   ): Promise<{ ok: boolean; data: unknown; error: string }> {
     const { appId, appSecret } = resolveQQCredentials(config, env);
     if (!appId || !appSecret) {
@@ -172,12 +173,16 @@ export class QQOfficialClient {
       }
 
       try {
+        const headers: Record<string, string> = {
+          Authorization: `QQBot ${token}`,
+          "Content-Type": "application/json",
+        };
+        if (options?.includeUnionAppid) {
+          headers["X-Union-Appid"] = appId;
+        }
         const resp = await this.fetchImpl(url, {
           method,
-          headers: {
-            Authorization: `QQBot ${token}`,
-            "Content-Type": "application/json",
-          },
+          headers,
           body: jsonBody ? JSON.stringify(jsonBody) : undefined,
         });
 
@@ -357,5 +362,105 @@ export class QQOfficialClient {
       sentId = String(d.id ?? d.msg_id ?? "");
     }
     return { ok: res.ok, sentId, error: res.error };
+  }
+
+  /**
+   * Fetch group basic info (group_name, group_member_num, etc.) via QQ Official API v2.
+   * Endpoint: GET /v2/groups/{group_openid}/info (rate limit 30 QPM).
+   */
+  async getGroupInfo(
+    config: AppConfig,
+    env: Env,
+    groupOpenid: string
+  ): Promise<{
+    ok: boolean;
+    group_name: string;
+    member_num: number;
+    error: string;
+  }> {
+    if (!groupOpenid) {
+      return {
+        ok: false,
+        group_name: "",
+        member_num: 0,
+        error: "缺少 group_openid",
+      };
+    }
+    const res = await this.request(
+      config,
+      env,
+      "GET",
+      `/v2/groups/${encodeURIComponent(groupOpenid)}/info`,
+      undefined,
+      { includeUnionAppid: true }
+    );
+    if (!res.ok) {
+      return { ok: false, group_name: "", member_num: 0, error: res.error };
+    }
+    const d =
+      res.data && typeof res.data === "object"
+        ? (res.data as Record<string, unknown>)
+        : {};
+    const nested =
+      d.group_info && typeof d.group_info === "object"
+        ? (d.group_info as Record<string, unknown>)
+        : d.info && typeof d.info === "object"
+          ? (d.info as Record<string, unknown>)
+          : d;
+    const groupName = String(
+      nested.group_name ?? d.group_name ?? nested.name ?? d.name ?? ""
+    ).trim();
+    const memberNum = Number(
+      nested.group_member_num ?? d.group_member_num ?? 0
+    );
+    return {
+      ok: true,
+      group_name: groupName,
+      member_num: Number.isFinite(memberNum) ? memberNum : 0,
+      error: "",
+    };
+  }
+
+  /**
+   * Fetch specific group member profile (username, member_role) via QQ Official API v2.
+   * Endpoint: GET /v2/groups/{group_openid}/members/{member_openid}.
+   */
+  async getGroupMemberInfo(
+    config: AppConfig,
+    env: Env,
+    groupOpenid: string,
+    memberOpenid: string
+  ): Promise<{
+    ok: boolean;
+    username: string;
+    member_role: MemberRole | "";
+    error: string;
+  }> {
+    if (!groupOpenid || !memberOpenid) {
+      return {
+        ok: false,
+        username: "",
+        member_role: "",
+        error: "缺少 group_openid 或 member_openid",
+      };
+    }
+    const res = await this.request(
+      config,
+      env,
+      "GET",
+      `/v2/groups/${encodeURIComponent(groupOpenid)}/members/${encodeURIComponent(memberOpenid)}`,
+      undefined,
+      { includeUnionAppid: true }
+    );
+    if (!res.ok) {
+      return { ok: false, username: "", member_role: "", error: res.error };
+    }
+    const d =
+      res.data && typeof res.data === "object"
+        ? (res.data as Record<string, unknown>)
+        : {};
+    const username = String(d.username ?? d.nick ?? "").trim();
+    const role = normalizeRoleValue(d.member_role ?? d.role) ?? "";
+    return { ok: true, username, member_role: role, error: "" };
   }
 }

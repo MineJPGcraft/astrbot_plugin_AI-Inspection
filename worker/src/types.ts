@@ -266,6 +266,17 @@ export interface RuntimeStats {
 
 export type QQEntityType = "group" | "group_member" | "c2c_user";
 
+export interface QQGroupMembership {
+  group_openid: string;
+  member_openid: string;
+  role: string;
+  member_name: string;
+  last_preview: string;
+  message_count: number;
+  first_seen_at: number;
+  last_seen_at: number;
+}
+
 export interface QQEntityRow {
   entity_type: QQEntityType;
   openid: string;
@@ -277,4 +288,5 @@ export interface QQEntityRow {
   message_count: number;
   first_seen_at: number;
   last_seen_at: number;
+  memberships?: QQGroupMembership[];
 }

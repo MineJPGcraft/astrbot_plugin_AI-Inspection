@@ -151,6 +151,17 @@ export interface PendingRecallRow {
 
 export type QQEntityType = "group" | "group_member" | "c2c_user";
 
+export interface QQGroupMembership {
+  group_openid: string;
+  member_openid: string;
+  role: string;
+  member_name: string;
+  last_preview: string;
+  message_count: number;
+  first_seen_at: number;
+  last_seen_at: number;
+}
+
 export interface QQEntityRow {
   entity_type: QQEntityType;
   openid: string;
@@ -162,6 +173,7 @@ export interface QQEntityRow {
   message_count: number;
   first_seen_at: number;
   last_seen_at: number;
+  memberships?: QQGroupMembership[];
 }
 
 export interface DashboardData {
@@ -308,6 +320,22 @@ export const api = {
       method: "DELETE",
     });
   },
+  syncGroupNames: (group_openid?: string) =>
+    requestJson<{
+      ok: boolean;
+      total: number;
+      synced_groups: number;
+      failed_groups: number;
+      results: Array<{
+        group_openid: string;
+        ok: boolean;
+        group_name: string;
+        error: string;
+      }>;
+    }>("/api/entities/sync", {
+      method: "POST",
+      body: JSON.stringify(group_openid ? { group_openid } : {}),
+    }),
 };
 
 export function getEntityDisplayName(entity?: QQEntityRow | null): string {

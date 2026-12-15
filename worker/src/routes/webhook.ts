@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { D1Repository } from "../db/repo";
 import { handleAuditCommand } from "../moderation/commands";
 import {
+  maybeFetchAndSaveGroupName,
   normalizeCommandText,
   processGroupMessageEvent,
 } from "../moderation/pipeline";
@@ -186,12 +187,23 @@ export function createWebhookRoutes(deps: WebhookRouteDeps = {}) {
             const d = payload.d as Record<string, unknown>;
             const groupOpenid = String(d.group_openid ?? d.group_id ?? "").trim();
             const opMemberOpenid = String(d.op_member_openid ?? "").trim();
+            const groupName = String(d.group_name ?? "").trim();
             if (groupOpenid) {
               await repo.recordGroupInteraction({
                 groupOpenid,
-                groupName: String(d.group_name ?? "").trim(),
+                groupName,
                 memberOpenid: opMemberOpenid,
                 preview: "[机器人加入群聊]",
+                nowMs,
+              });
+              const config = await repo.getConfig();
+              await maybeFetchAndSaveGroupName({
+                groupOpenid,
+                eventGroupName: groupName,
+                config,
+                env: c.env,
+                repo,
+                qqClient,
                 nowMs,
               });
             }

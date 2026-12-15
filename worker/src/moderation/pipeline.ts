@@ -120,6 +120,35 @@ export interface PipelineDeps {
   nowMs?: number;
 }
 
+const GROUP_NAME_SYNC_COOLDOWN_MS = 10 * 60_000;
+const lastGroupNameSyncAttempt = new Map<string, number>();
+
+export async function maybeFetchAndSaveGroupName(params: {
+  groupOpenid: string;
+  eventGroupName: string;
+  config: AppConfig;
+  env: Env;
+  repo: D1Repository;
+  qqClient: QQOfficialClient;
+  nowMs: number;
+}): Promise<void> {
+  const { groupOpenid, eventGroupName, config, env, repo, qqClient, nowMs } =
+    params;
+  if (!groupOpenid || eventGroupName.trim()) return;
+
+  const lastTry = lastGroupNameSyncAttempt.get(groupOpenid) ?? 0;
+  if (nowMs - lastTry < GROUP_NAME_SYNC_COOLDOWN_MS) return;
+
+  const existing = await repo.getEntity("group", groupOpenid);
+  if (existing?.name?.trim()) return;
+
+  lastGroupNameSyncAttempt.set(groupOpenid, nowMs);
+  const info = await qqClient.getGroupInfo(config, env, groupOpenid);
+  if (info.ok && info.group_name) {
+    await repo.updateEntityName("group", groupOpenid, info.group_name, nowMs);
+  }
+}
+
 export async function processGroupMessageEvent(
   data: QQGroupMessageData,
   eventId: string,
@@ -153,6 +182,8 @@ export async function processGroupMessageEvent(
   const rawText = normalizeCommandText(String(data.content ?? ""));
   const memberRole = extractMemberRole(data);
 
+  const config = await repo.getConfig();
+
   // Persist seen group & member identity immediately regardless of enabled/scope/command
   try {
     const groupName = String(data.group_name ?? "").trim();
@@ -171,11 +202,18 @@ export async function processGroupMessageEvent(
       preview: previewParts.join(" "),
       nowMs,
     });
+    await maybeFetchAndSaveGroupName({
+      groupOpenid,
+      eventGroupName: groupName,
+      config,
+      env,
+      repo,
+      qqClient,
+      nowMs,
+    });
   } catch (err) {
     console.warn("[AI-Inspection] 持久化群/成员实体信息失败:", err);
   }
-
-  const config = await repo.getConfig();
 
   // Always allow /audit commands through regardless of enabled/scope
   if (rawText === "/audit" || rawText.startsWith("/audit ")) {

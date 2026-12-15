@@ -805,6 +805,63 @@ code {
   font-size: 13px;
 }
 
+.openid-group-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.openid-dropdown-search > .openid-group-select:first-child {
+  margin-top: 0;
+}
+
+.openid-group-select {
+  min-height: 30px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.openid-filter-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.openid-filter-pill:hover:not(:disabled) {
+  border-color: var(--primary);
+  color: var(--text);
+}
+
+.openid-filter-pill.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+
+.openid-filter-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.openid-option-roles {
+  margin-top: 4px;
+}
+
+.openid-role-list {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
 .openid-dropdown-list {
   max-height: 270px;
   overflow-y: auto;

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import {
   Check,
+  CloudDownload,
   Copy,
   Edit3,
   MessageSquare,
@@ -16,9 +17,14 @@ import {
   getEntityDisplayName,
   type QQEntityRow,
   type QQEntityType,
-  shortOpenid,
 } from "../api";
-import { ENTITY_TYPE_LABELS, ROLE_LABELS } from "./OpenIdPicker";
+import {
+  buildGroupNameMap,
+  ENTITY_TYPE_LABELS,
+  getMemberMemberships,
+  MemberRoleBadges,
+  ROLE_LABELS,
+} from "./OpenIdPicker";
 
 export function ContactsPanel({
   entities,
@@ -34,6 +40,7 @@ export function ContactsPanel({
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [draftAlias, setDraftAlias] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [syncingAll, setSyncingAll] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{
     type: "ok" | "err";
@@ -52,33 +59,34 @@ export function ContactsPanel({
     return { all: entities.length, group, member, c2c };
   }, [entities]);
 
-  const groupNameMap = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const e of entities) {
-      if (e.entity_type === "group") {
-        const name = getEntityDisplayName(e);
-        if (name) map.set(e.openid, name);
-      }
-    }
-    return map;
-  }, [entities]);
+  const groupNameMap = useMemo(() => buildGroupNameMap(entities), [entities]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return entities.filter((e) => {
       if (typeFilter && e.entity_type !== typeFilter) return false;
       if (!q) return true;
-      const gName = e.last_group_openid
-        ? groupNameMap.get(e.last_group_openid) ?? ""
-        : "";
-      return (
+      if (
         e.openid.toLowerCase().includes(q) ||
         e.name.toLowerCase().includes(q) ||
         e.alias.toLowerCase().includes(q) ||
-        e.last_preview.toLowerCase().includes(q) ||
-        e.last_group_openid.toLowerCase().includes(q) ||
-        gName.toLowerCase().includes(q)
-      );
+        e.last_preview.toLowerCase().includes(q)
+      ) {
+        return true;
+      }
+      if (e.entity_type === "group_member") {
+        return getMemberMemberships(e).some((m) => {
+          const gName = (groupNameMap.get(m.group_openid) ?? "").toLowerCase();
+          const roleLabel = (ROLE_LABELS[m.role] ?? m.role).toLowerCase();
+          return (
+            m.group_openid.toLowerCase().includes(q) ||
+            gName.includes(q) ||
+            roleLabel.includes(q) ||
+            m.role.toLowerCase().includes(q)
+          );
+        });
+      }
+      return false;
     });
   }, [entities, typeFilter, search, groupNameMap]);
 
@@ -104,6 +112,44 @@ export function ContactsPanel({
       });
     } finally {
       setBusyKey(null);
+    }
+  };
+
+  const syncGroups = async (groupOpenid?: string) => {
+    if (groupOpenid) {
+      setBusyKey(`group:${groupOpenid}`);
+    } else {
+      setSyncingAll(true);
+    }
+    setNotice(null);
+    try {
+      const res = await api.syncGroupNames(groupOpenid);
+      await onRefresh();
+      if (res.total === 0) {
+        setNotice({ type: "err", text: "暂无已收录的 QQ 群可同步。" });
+      } else if (res.failed_groups === 0) {
+        setNotice({
+          type: "ok",
+          text: `成功同步 ${res.synced_groups} 个群名称并写入 D1。`,
+        });
+      } else {
+        const firstErr = res.results.find((r) => !r.ok)?.error ?? "";
+        const permHint = firstErr.includes("11253")
+          ? "（QQ 开放平台提示 11253 无权限时，可直接在下方手动设置备注名）"
+          : "";
+        setNotice({
+          type: res.synced_groups > 0 ? "ok" : "err",
+          text: `同步完成：成功 ${res.synced_groups} 个，失败 ${res.failed_groups} 个。${firstErr ? `详情：${firstErr}` : ""}${permHint}`,
+        });
+      }
+    } catch (e) {
+      setNotice({
+        type: "err",
+        text: e instanceof Error ? e.message : "同步群名失败",
+      });
+    } finally {
+      setBusyKey(null);
+      setSyncingAll(false);
     }
   };
 
@@ -143,18 +189,29 @@ export function ContactsPanel({
         <div>
           <h2 style={{ margin: 0 }}>QQ 历史通讯录（持久化名称与 OpenID）</h2>
           <div className="hint">
-            自动持久化收过消息的 QQ 群、群成员与私聊用户。QQ 官方接口默认不下发群名，可在此设置备注名，所有下拉选择框将同步展示。
+            自动通过 QQ 官方 <code>GET /v2/groups/&#123;group_openid&#125;/info</code> 拉取群名，并按群分别持久化每个成员的角色身份；也支持手动设置备注名覆盖显示。
           </div>
         </div>
         <div className="spacer" />
-        <button
-          type="button"
-          className="btn btn-sm"
-          onClick={() => void onRefresh()}
-          disabled={loading}
-        >
-          <RefreshCw size={13} /> 刷新列表
-        </button>
+        <div className="row" style={{ gap: 8 }}>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => void syncGroups()}
+            disabled={syncingAll || counts.group === 0}
+          >
+            <CloudDownload size={13} />
+            {syncingAll ? "同步群名中..." : "同步 QQ 群名"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => void onRefresh()}
+            disabled={loading}
+          >
+            <RefreshCw size={13} /> 刷新列表
+          </button>
+        </div>
       </div>
 
       {notice && (
@@ -205,7 +262,7 @@ export function ContactsPanel({
 
         <input
           className="input contacts-search"
-          placeholder="搜索备注 / 昵称 / OpenID / 最近发言..."
+          placeholder="搜索群名 / 备注 / 昵称 / 角色 / OpenID..."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
@@ -216,7 +273,7 @@ export function ContactsPanel({
           <thead>
             <tr>
               <th>类型</th>
-              <th>名称与备注</th>
+              <th>名称与各群身份</th>
               <th>OpenID</th>
               <th>最近消息与活跃</th>
               <th>操作</th>
@@ -237,12 +294,6 @@ export function ContactsPanel({
                 const isEditing = editingKey === key;
                 const isBusy = busyKey === key;
                 const displayName = getEntityDisplayName(entity);
-                const groupLabel =
-                  entity.entity_type === "group_member" &&
-                  entity.last_group_openid
-                    ? groupNameMap.get(entity.last_group_openid) ||
-                      shortOpenid(entity.last_group_openid)
-                    : "";
 
                 return (
                   <tr key={key}>
@@ -258,18 +309,13 @@ export function ContactsPanel({
                       >
                         {ENTITY_TYPE_LABELS[entity.entity_type]}
                       </span>
-                      {entity.last_role && entity.last_role !== "member" && (
-                        <span
-                          className="badge badge-danger"
-                          style={{ marginLeft: 4 }}
-                        >
-                          {ROLE_LABELS[entity.last_role] ?? entity.last_role}
-                        </span>
-                      )}
                     </td>
-                    <td data-label="名称与备注">
+                    <td data-label="名称与各群身份">
                       {isEditing ? (
-                        <div className="row" style={{ gap: 6, flexWrap: "nowrap" }}>
+                        <div
+                          className="row"
+                          style={{ gap: 6, flexWrap: "nowrap" }}
+                        >
                           <input
                             className="input"
                             style={{ minHeight: 32, padding: "4px 8px" }}
@@ -311,10 +357,16 @@ export function ContactsPanel({
                           {entity.alias &&
                             entity.name &&
                             entity.alias !== entity.name && (
-                              <div className="hint">原昵称：{entity.name}</div>
+                              <div className="hint">原名：{entity.name}</div>
                             )}
-                          {groupLabel && (
-                            <div className="hint">最近所在群：{groupLabel}</div>
+                          {entity.entity_type === "group_member" && (
+                            <div style={{ marginTop: 5 }}>
+                              <MemberRoleBadges
+                                entity={entity}
+                                groupNameMap={groupNameMap}
+                                maxGroups={5}
+                              />
+                            </div>
                           )}
                         </div>
                       )}
@@ -350,6 +402,17 @@ export function ContactsPanel({
                     </td>
                     <td data-label="操作" style={{ whiteSpace: "nowrap" }}>
                       <div className="row" style={{ gap: 6 }}>
+                        {entity.entity_type === "group" && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={isBusy || syncingAll}
+                            onClick={() => void syncGroups(entity.openid)}
+                            title="从 QQ API 拉取群名称"
+                          >
+                            <CloudDownload size={12} /> 拉取群名
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="btn btn-sm"

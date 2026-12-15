@@ -360,5 +360,66 @@ export function createAdminRoutes(deps: AdminRouteDeps = {}) {
     return c.json({ ok: true, deleted });
   });
 
+  router.post("/entities/sync", async (c) => {
+    let body: { group_openid?: string } = {};
+    try {
+      body = (await c.req.json()) as { group_openid?: string };
+    } catch {
+      // empty body means sync all known groups
+    }
+
+    const repo = new D1Repository(c.env.DB);
+    const config = await repo.getConfig();
+    const qqClient = new QQOfficialClient(repo, deps.fetchImpl ?? fetch);
+    const nowMs = deps.nowMs ? deps.nowMs() : Date.now();
+
+    const targetGroupOpenid = String(body.group_openid ?? "").trim();
+    const groupIds = targetGroupOpenid
+      ? [targetGroupOpenid]
+      : (await repo.listEntities({ type: "group", limit: 25 })).map(
+          (g) => g.openid
+        );
+
+    const results: Array<{
+      group_openid: string;
+      ok: boolean;
+      group_name: string;
+      error: string;
+    }> = [];
+
+    let syncedGroups = 0;
+    let failedGroups = 0;
+
+    for (const gid of groupIds) {
+      const info = await qqClient.getGroupInfo(config, c.env, gid);
+      if (info.ok && info.group_name) {
+        await repo.updateEntityName("group", gid, info.group_name, nowMs);
+        syncedGroups++;
+        results.push({
+          group_openid: gid,
+          ok: true,
+          group_name: info.group_name,
+          error: "",
+        });
+      } else {
+        failedGroups++;
+        results.push({
+          group_openid: gid,
+          ok: false,
+          group_name: "",
+          error: info.error || "接口未返回 group_name 字段",
+        });
+      }
+    }
+
+    return c.json({
+      ok: failedGroups === 0 || syncedGroups > 0,
+      total: groupIds.length,
+      synced_groups: syncedGroups,
+      failed_groups: failedGroups,
+      results,
+    });
+  });
+
   return router;
 }

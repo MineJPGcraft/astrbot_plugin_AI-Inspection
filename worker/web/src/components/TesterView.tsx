@@ -1,7 +1,12 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { FlaskConical, Unlock } from "lucide-react";
 import { api, type QQEntityRow } from "../api";
-import { OpenIdSingleSelect } from "./OpenIdPicker";
+import {
+  findEntityByOpenid,
+  getMembershipInGroup,
+  OpenIdSingleSelect,
+  ROLE_LABELS,
+} from "./OpenIdPicker";
 
 export function TesterView({ entities }: { entities: QQEntityRow[] }) {
   const [text, setText] = useState("");
@@ -20,6 +25,13 @@ export function TesterView({ entities }: { entities: QQEntityRow[] }) {
     type: "ok" | "err";
     text: string;
   } | null>(null);
+
+  const selectedUnmuteRole = useMemo(() => {
+    const memberEntity = findEntityByOpenid(entities, unmuteMember, [
+      "group_member",
+    ]);
+    return getMembershipInGroup(memberEntity, unmuteGroup)?.role ?? "";
+  }, [entities, unmuteGroup, unmuteMember]);
 
   const runTest = async () => {
     setTesting(true);
@@ -95,6 +107,12 @@ export function TesterView({ entities }: { entities: QQEntityRow[] }) {
               placeholder="https://..."
             />
           </div>
+          {(selectedUnmuteRole === "owner" || selectedUnmuteRole === "admin") && (
+            <div className="alert alert-err" style={{ marginBottom: 12 }}>
+              注意：该成员在当前所选群中为{" "}
+              <strong>{ROLE_LABELS[selectedUnmuteRole]}</strong>，QQ 官方接口无法对群主或群管理员执行禁言/解禁。
+            </div>
+          )}
           <button
             className="btn btn-primary mobile-full-btn"
             onClick={runTest}
@@ -201,6 +219,12 @@ export function TesterView({ entities }: { entities: QQEntityRow[] }) {
               placeholder="下拉选择群成员，或输入 member_openid"
             />
           </div>
+          {(selectedUnmuteRole === "owner" || selectedUnmuteRole === "admin") && (
+            <div className="alert alert-err" style={{ marginBottom: 12 }}>
+              注意：该成员在当前所选群中为{" "}
+              <strong>{ROLE_LABELS[selectedUnmuteRole]}</strong>，QQ 官方接口无法对群主或群管理员执行禁言/解禁。
+            </div>
+          )}
           <button
             className="btn btn-primary mobile-full-btn"
             onClick={runUnmute}

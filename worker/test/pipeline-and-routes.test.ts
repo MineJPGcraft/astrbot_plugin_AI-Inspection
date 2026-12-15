@@ -82,6 +82,18 @@ function createTestHarness(initialNowMs = Date.parse("2026-12-15T14:00:00+08:00"
         status: 200,
       });
     }
+    if (method === "GET" && url.includes("/v2/groups/") && url.endsWith("/info")) {
+      const m = url.match(/\/v2\/groups\/([^/]+)\/info$/);
+      const gid = m ? decodeURIComponent(m[1]) : "UNKNOWN";
+      return new Response(
+        JSON.stringify({
+          group_openid: gid,
+          group_name: `QQ群-${gid}`,
+          group_member_num: 42,
+        }),
+        { status: 200 }
+      );
+    }
     if (url.startsWith("https://img.qq.test/")) {
       return new Response(new Uint8Array([1, 2, 3, 4]), {
         status: 200,
@@ -629,5 +641,114 @@ describe("Standalone Worker End-to-End Integration", () => {
     expect(delResp.status).toBe(200);
     const afterDel = await h.repo.listEntities({ type: "c2c_user" });
     expect(afterDel).toHaveLength(0);
+  });
+
+  it("auto-fetches group names via /v2/groups/{id}/info, supports manual sync, and tracks per-group member roles independently", async () => {
+    const h = createTestHarness();
+    const headers = {
+      Authorization: "Bearer super_admin_password",
+      "Content-Type": "application/json",
+    };
+
+    // Same member USER_MULTI is admin in GRP_ONE, but plain member in GRP_TWO (no group_name in webhook payload)
+    await h.sendSignedWebhook({
+      op: 0,
+      id: "EV_MULTI_1",
+      t: "GROUP_MESSAGE_CREATE",
+      d: {
+        id: "MSG_M_1",
+        group_openid: "GRP_ONE",
+        content: "群1消息",
+        author: {
+          member_openid: "USER_MULTI",
+          username: "跨群成员",
+          member_role: "admin",
+        },
+      },
+    });
+
+    await h.sendSignedWebhook({
+      op: 0,
+      id: "EV_MULTI_2",
+      t: "GROUP_MESSAGE_CREATE",
+      d: {
+        id: "MSG_M_2",
+        group_openid: "GRP_TWO",
+        content: "群2消息",
+        author: {
+          member_openid: "USER_MULTI",
+          username: "跨群成员",
+          member_role: "member",
+        },
+      },
+    });
+
+    // Should have automatically fetched group names via GET /v2/groups/{id}/info
+    expect(
+      h.requests.some(
+        (r) => r.method === "GET" && r.url.endsWith("/v2/groups/GRP_ONE/info")
+      )
+    ).toBe(true);
+    expect(
+      h.requests.some(
+        (r) => r.method === "GET" && r.url.endsWith("/v2/groups/GRP_TWO/info")
+      )
+    ).toBe(true);
+
+    const listResp = await h.app.fetch(
+      new Request("https://bot.example.com/api/entities", { headers }),
+      h.env
+    );
+    expect(listResp.status).toBe(200);
+    const { items } = (await listResp.json()) as {
+      items: Array<{
+        entity_type: string;
+        openid: string;
+        name: string;
+        memberships?: Array<{ group_openid: string; role: string }>;
+      }>;
+    };
+
+    const g1 = items.find(
+      (i) => i.entity_type === "group" && i.openid === "GRP_ONE"
+    );
+    const g2 = items.find(
+      (i) => i.entity_type === "group" && i.openid === "GRP_TWO"
+    );
+    expect(g1?.name).toBe("QQ群-GRP_ONE");
+    expect(g2?.name).toBe("QQ群-GRP_TWO");
+
+    // Verify per-group roles are preserved independently without overwriting each other
+    const member = items.find(
+      (i) => i.entity_type === "group_member" && i.openid === "USER_MULTI"
+    );
+    expect(member?.memberships).toBeDefined();
+    const roleInG1 = member?.memberships?.find(
+      (m) => m.group_openid === "GRP_ONE"
+    )?.role;
+    const roleInG2 = member?.memberships?.find(
+      (m) => m.group_openid === "GRP_TWO"
+    )?.role;
+    expect(roleInG1).toBe("admin");
+    expect(roleInG2).toBe("member");
+
+    // Manual sync endpoint works cleanly
+    const syncResp = await h.app.fetch(
+      new Request("https://bot.example.com/api/entities/sync", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ group_openid: "GRP_ONE" }),
+      }),
+      h.env
+    );
+    expect(syncResp.status).toBe(200);
+    const syncData = (await syncResp.json()) as {
+      ok: boolean;
+      synced_groups: number;
+      failed_groups: number;
+    };
+    expect(syncData.ok).toBe(true);
+    expect(syncData.synced_groups).toBe(1);
+    expect(syncData.failed_groups).toBe(0);
   });
 });
