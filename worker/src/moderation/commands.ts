@@ -49,14 +49,17 @@ export async function handleAuditCommand(params: {
 
   const admins = getEffectiveBotAdmins(config, env);
   const isAdmin = Boolean(senderId && admins.has(senderId));
-
-  // Allow `/audit id` for bootstrapping when no bot_admins are configured yet,
-  // otherwise restrict all /audit commands to configured bot admins.
-  if (!isAdmin && !(sub === "id" && admins.size === 0)) {
-    return null;
-  }
+  const isGroupPrivileged =
+    !isC2C && (memberRole === "owner" || memberRole === "admin");
 
   if (sub === "id") {
+    // Allow configured bot admins, group owners/admins, or anyone during initial bootstrap
+    if (!isAdmin && !isGroupPrivileged && admins.size > 0) {
+      console.warn(
+        `[AI-Inspection] 拒绝未授权用户执行 /audit id: sender=${senderId}, role=${memberRole}, adminsCount=${admins.size}`
+      );
+      return null;
+    }
     if (isC2C) {
       return `会话类型: QQ 私聊 (C2C)\nuser_openid: ${senderId || "(未知)"}`;
     }
@@ -65,6 +68,20 @@ export async function handleAuditCommand(params: {
       `member_openid: ${senderId || "(未知)"}\n` +
       `member_role: ${memberRole}`
     );
+  }
+
+  if (!isAdmin) {
+    console.warn(
+      `[AI-Inspection] 拒绝未授权用户执行 /audit ${sub}: sender=${senderId}, role=${memberRole}, adminsCount=${admins.size}`
+    );
+    if (admins.size === 0) {
+      return (
+        "⚠️ 尚未配置机器人管理员 OpenID。\n" +
+        `您当前的 OpenID 为：${senderId || "(未知)"}\n` +
+        "请将其添加到 Web 控制台「黑白名单与敏感词 -> 机器人管理员 OpenID」或环境变量 ADMIN_OPENIDS 后再使用此指令。"
+      );
+    }
+    return null;
   }
 
   if (sub === "status") {

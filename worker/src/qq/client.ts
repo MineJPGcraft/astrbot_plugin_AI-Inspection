@@ -134,10 +134,13 @@ export class QQOfficialClient {
   ): Promise<{ ok: boolean; data: unknown; error: string }> {
     const { appId, appSecret } = resolveQQCredentials(config, env);
     if (!appId || !appSecret) {
+      const errMsg =
+        "未配置 QQ 官方机器人 AppID / AppSecret（请设置 QQ_APP_ID / QQ_APP_SECRET 环境变量或后台配置）";
+      console.error(`[AI-Inspection] QQ API 调用中止 (${method} ${path}): ${errMsg}`);
       return {
         ok: false,
         data: null,
-        error: "未配置 QQ 官方机器人 AppID / AppSecret（请设置环境变量或后台配置）",
+        error: errMsg,
       };
     }
 
@@ -151,10 +154,12 @@ export class QQOfficialClient {
       try {
         token = await this.getAccessToken(appId, appSecret, attempt === 1);
       } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error(`[AI-Inspection] 获取 QQ access_token 异常: ${msg}`);
         return {
           ok: false,
           data: null,
-          error: err instanceof Error ? err.message : String(err),
+          error: msg,
         };
       }
 
@@ -190,15 +195,15 @@ export class QQOfficialClient {
         const errMsg = `HTTP ${resp.status}: ${
           typeof data === "string" ? data : JSON.stringify(data)
         }`;
-        if (config.qq_official_api.debug_log) {
-          console.warn(`[AI-Inspection] QQ API 失败 (${method} ${path}): ${errMsg}`);
-        }
+        console.error(`[AI-Inspection] QQ API 失败 (${method} ${path}): ${errMsg}`);
         return { ok: false, data, error: errMsg };
       } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error(`[AI-Inspection] QQ API 网络异常 (${method} ${path}): ${msg}`);
         return {
           ok: false,
           data: null,
-          error: err instanceof Error ? err.message : String(err),
+          error: msg,
         };
       }
     }

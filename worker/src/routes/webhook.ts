@@ -1,7 +1,10 @@
 import { Hono } from "hono";
 import { D1Repository } from "../db/repo";
 import { handleAuditCommand } from "../moderation/commands";
-import { processGroupMessageEvent } from "../moderation/pipeline";
+import {
+  normalizeCommandText,
+  processGroupMessageEvent,
+} from "../moderation/pipeline";
 import {
   extractMemberOpenid,
   QQOfficialClient,
@@ -95,11 +98,14 @@ export function createWebhookRoutes(deps: WebhookRouteDeps = {}) {
             eventType === "GROUP_MESSAGE_CREATE" ||
             eventType === "GROUP_AT_MESSAGE_CREATE"
           ) {
-            await processGroupMessageEvent(
+            const res = await processGroupMessageEvent(
               payload.d as unknown as QQGroupMessageData,
               eventId,
               c.env,
               { repo, qqClient, fetchImpl, nowMs }
+            );
+            console.log(
+              `[AI-Inspection] 事件处理完成: t=${eventType}, id=${eventId}, outcome=${res.outcome}`
             );
           } else if (eventType === "C2C_MESSAGE_CREATE") {
             const c2c = payload.d as unknown as QQC2CMessageData;
@@ -110,11 +116,14 @@ export function createWebhookRoutes(deps: WebhookRouteDeps = {}) {
               if (!claimed) return;
             }
             const senderId = extractMemberOpenid(c2c.author);
-            const rawText = String(c2c.content ?? "").trim();
+            const rawText = normalizeCommandText(String(c2c.content ?? ""));
             if (
               senderId &&
               (rawText === "/audit" || rawText.startsWith("/audit "))
             ) {
+              console.log(
+                `[AI-Inspection] 收到私聊 /audit 指令: sender=${senderId}, text=${rawText}`
+              );
               const config = await repo.getConfig();
               const reply = await handleAuditCommand({
                 rawText,
@@ -131,7 +140,7 @@ export function createWebhookRoutes(deps: WebhookRouteDeps = {}) {
                 nowMs,
               });
               if (reply) {
-                await qqClient.sendC2CTextMessage(
+                const sendRes = await qqClient.sendC2CTextMessage(
                   config,
                   c.env,
                   senderId,
@@ -139,8 +148,21 @@ export function createWebhookRoutes(deps: WebhookRouteDeps = {}) {
                   msgId,
                   1
                 );
+                if (!sendRes.ok) {
+                  console.error(
+                    `[AI-Inspection] 回复私聊 /audit 指令失败 (user=${senderId}): ${sendRes.error}`
+                  );
+                }
               }
+            } else {
+              console.log(
+                `[AI-Inspection] 忽略非 /audit 私聊消息: sender=${senderId}, text=${rawText.slice(0, 40)}`
+              );
             }
+          } else {
+            console.log(
+              `[AI-Inspection] 忽略未订阅处理的事件类型: t=${eventType}, op=${payload.op}`
+            );
           }
         } catch (err) {
           console.error(`[AI-Inspection] 处理 QQ 事件 (${eventType}) 异常:`, err);

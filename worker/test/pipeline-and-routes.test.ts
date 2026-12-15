@@ -443,4 +443,29 @@ describe("Standalone Worker End-to-End Integration", () => {
     const noDbBody = (await noDbResp.json()) as { error: string };
     expect(noDbBody.error).toContain("env.DB");
   });
+
+  it("handles leading-space @bot /audit commands and replies with bootstrap hint when no admins are configured", async () => {
+    const h = createTestHarness();
+    h.env.ADMIN_OPENIDS = "";
+
+    await h.sendSignedWebhook({
+      op: 0,
+      id: "EV_AT_CMD",
+      t: "GROUP_AT_MESSAGE_CREATE",
+      d: {
+        id: "MSG_AT_1",
+        group_openid: "GROUP_X",
+        content: "  <@!1906240487>   /audit status ",
+        author: { member_openid: "NEW_USER_1", username: "新管理", member_role: "owner" },
+      },
+    });
+
+    const sent = h.requests.find(
+      (r) => r.method === "POST" && r.url.includes("/groups/GROUP_X/messages")
+    );
+    expect(sent).toBeDefined();
+    expect(String((sent?.body as { content?: string })?.content ?? "")).toContain(
+      "NEW_USER_1"
+    );
+  });
 });

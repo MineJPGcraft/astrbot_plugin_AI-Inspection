@@ -56,6 +56,14 @@ export function isGroupMonitored(
   return scope.audit_all_groups;
 }
 
+export function normalizeCommandText(raw: string): string {
+  return String(raw ?? "")
+    .replace(/[\u200b-\u200d\ufeff]/g, "")
+    .trim()
+    .replace(/^(?:<@!?[^>]+>[\s\u00a0\u2005]*)+/g, "")
+    .trim();
+}
+
 export function extractMessagePayload(
   data: QQGroupMessageData,
   auditImage: boolean
@@ -141,20 +149,22 @@ export async function processGroupMessageEvent(
 
   const senderId = extractMemberOpenid(author);
   const senderName = String(author?.username ?? "").trim() || senderId || "群成员";
-  const rawText = String(data.content ?? "")
-    .replace(/^<@!?[A-Za-z0-9_-]+>\s*/g, "")
-    .trim();
+  const rawText = normalizeCommandText(String(data.content ?? ""));
 
   const config = await repo.getConfig();
 
   // Always allow /audit commands through regardless of enabled/scope
   if (rawText === "/audit" || rawText.startsWith("/audit ")) {
+    const memberRole = extractMemberRole(data);
+    console.log(
+      `[AI-Inspection] 收到群 /audit 指令: group=${groupOpenid}, sender=${senderId}, role=${memberRole}, text=${rawText}`
+    );
     const reply = await handleAuditCommand({
       rawText,
       groupOpenid,
       senderId,
       senderName,
-      memberRole: extractMemberRole(data),
+      memberRole,
       isC2C: false,
       config,
       env,
@@ -164,7 +174,7 @@ export async function processGroupMessageEvent(
       nowMs,
     });
     if (reply) {
-      await qqClient.sendGroupTextMessage(
+      const sendRes = await qqClient.sendGroupTextMessage(
         config,
         env,
         groupOpenid,
@@ -172,6 +182,11 @@ export async function processGroupMessageEvent(
         messageId,
         1
       );
+      if (!sendRes.ok) {
+        console.error(
+          `[AI-Inspection] 回复群 /audit 指令失败 (group=${groupOpenid}): ${sendRes.error}`
+        );
+      }
     }
     return { handled: true, outcome: "audit_command" };
   }
