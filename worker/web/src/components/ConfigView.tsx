@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Bell,
+  BookUser,
   Bot,
   Clock,
   Filter,
@@ -16,9 +17,13 @@ import {
   ACTION_OPTIONS,
   api,
   type AppConfig,
+  getEntityDisplayName,
   type ModerationAction,
   PRESET_LABELS,
+  type QQEntityRow,
 } from "../api";
+import { ContactsPanel } from "./ContactsPanel";
+import { OpenIdMultiSelect, OpenIdSingleSelect } from "./OpenIdPicker";
 
 type TabKey =
   | "scope"
@@ -27,7 +32,8 @@ type TabKey =
   | "categories"
   | "policy"
   | "filter"
-  | "advanced";
+  | "advanced"
+  | "contacts";
 
 const WEEKDAY_LABELS = [
   { day: 1, label: "周一" },
@@ -79,7 +85,15 @@ function ToggleRow({
   );
 }
 
-export function ConfigView() {
+export function ConfigView({
+  entities,
+  entitiesLoading,
+  onRefreshEntities,
+}: {
+  entities: QQEntityRow[];
+  entitiesLoading: boolean;
+  onRefreshEntities: () => Promise<void>;
+}) {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [savedSnapshot, setSavedSnapshot] = useState("");
   const [tab, setTab] = useState<TabKey>("scope");
@@ -165,6 +179,11 @@ export function ConfigView() {
     { key: "policy", label: "处置与 QQ 通知", icon: <Bell size={14} /> },
     { key: "filter", label: "黑白名单与敏感词", icon: <Filter size={14} /> },
     { key: "advanced", label: "累犯与 QQ 接口", icon: <Sliders size={14} /> },
+    {
+      key: "contacts",
+      label: `QQ 通讯录 (${entities.length})`,
+      icon: <BookUser size={14} />,
+    },
   ];
 
   return (
@@ -246,31 +265,29 @@ export function ConfigView() {
           />
           <div className="grid-2" style={{ marginTop: 14 }}>
             <div className="field">
-              <label>监控群列表 (group_openid，每行一个)</label>
-              <textarea
-                className="textarea"
-                value={listToLines(config.scope.monitored_group_ids)}
-                onChange={(e) =>
-                  update(
-                    (d) =>
-                      (d.scope.monitored_group_ids = linesToList(e.target.value))
-                  )
+              <label>监控群列表 (group_openid)</label>
+              <OpenIdMultiSelect
+                values={config.scope.monitored_group_ids}
+                onChange={(next) =>
+                  update((d) => (d.scope.monitored_group_ids = next))
                 }
-                placeholder="可在群内发送 /audit id 获取，或发送 /audit enable 自动添加"
+                entities={entities}
+                allowedTypes={["group"]}
+                placeholder="下拉选择历史 QQ 群，或输入 group_openid 回车添加"
+                emptyHint="暂无历史群聊记录，在群内发一条消息或 /audit id 后即自动收录"
               />
             </div>
             <div className="field">
-              <label>忽略群列表 (group_openid，每行一个，优先级最高)</label>
-              <textarea
-                className="textarea"
-                value={listToLines(config.scope.ignored_group_ids)}
-                onChange={(e) =>
-                  update(
-                    (d) =>
-                      (d.scope.ignored_group_ids = linesToList(e.target.value))
-                  )
+              <label>忽略群列表 (group_openid，优先级最高)</label>
+              <OpenIdMultiSelect
+                values={config.scope.ignored_group_ids}
+                onChange={(next) =>
+                  update((d) => (d.scope.ignored_group_ids = next))
                 }
-                placeholder="填写需要彻底排除审核的群 group_openid"
+                entities={entities}
+                allowedTypes={["group"]}
+                placeholder="下拉选择需要忽略的 QQ 群，或手动输入 group_openid"
+                emptyHint="暂无历史群聊记录，收到群消息后将自动出现在此列表"
               />
             </div>
           </div>
@@ -954,20 +971,37 @@ export function ConfigView() {
                     <option value="group">QQ 群 (group)</option>
                     <option value="user">QQ 私聊 (user)</option>
                   </select>
-                  <input
-                    className="input mono"
-                    placeholder={
-                      t.type === "group"
-                        ? "填写 group_openid"
-                        : "填写 user_openid"
-                    }
+                  <OpenIdSingleSelect
                     value={t.openid}
-                    onChange={(e) =>
+                    onChange={(next) =>
                       update(
                         (d) =>
                           (d.moderation_policy.admin_notify_targets[idx].openid =
-                            e.target.value)
+                            next)
                       )
+                    }
+                    onSelectEntity={(entity) => {
+                      const autoLabel = getEntityDisplayName(entity);
+                      update((d) => {
+                        d.moderation_policy.admin_notify_targets[idx].openid =
+                          entity.openid;
+                        if (
+                          autoLabel &&
+                          !d.moderation_policy.admin_notify_targets[idx].label.trim()
+                        ) {
+                          d.moderation_policy.admin_notify_targets[idx].label =
+                            autoLabel;
+                        }
+                      });
+                    }}
+                    entities={entities}
+                    allowedTypes={
+                      t.type === "group" ? ["group"] : ["c2c_user"]
+                    }
+                    placeholder={
+                      t.type === "group"
+                        ? "下拉选择或填写 group_openid"
+                        : "下拉选择或填写 user_openid"
                     }
                   />
                   <input
@@ -1043,54 +1077,45 @@ export function ConfigView() {
 
             <div className="grid-2">
               <div className="field">
-                <label>机器人管理员 OpenID（拥有 /audit 权限，每行一个）</label>
-                <textarea
-                  className="textarea"
-                  value={listToLines(config.whitelist_and_filter.bot_admins)}
-                  onChange={(e) =>
-                    update(
-                      (d) =>
-                        (d.whitelist_and_filter.bot_admins = linesToList(
-                          e.target.value
-                        ))
-                    )
+                <label>机器人管理员 OpenID（拥有 /audit 权限）</label>
+                <OpenIdMultiSelect
+                  values={config.whitelist_and_filter.bot_admins}
+                  onChange={(next) =>
+                    update((d) => (d.whitelist_and_filter.bot_admins = next))
                   }
+                  entities={entities}
+                  allowedTypes={["c2c_user", "group_member"]}
+                  placeholder="下拉选择私聊/群成员，或手动输入 OpenID"
                 />
               </div>
               <div className="field">
-                <label>白名单用户 member_openid（每行一个）</label>
-                <textarea
-                  className="textarea"
-                  value={listToLines(
-                    config.whitelist_and_filter.whitelist_users
-                  )}
-                  onChange={(e) =>
+                <label>白名单用户 member_openid</label>
+                <OpenIdMultiSelect
+                  values={config.whitelist_and_filter.whitelist_users}
+                  onChange={(next) =>
                     update(
-                      (d) =>
-                        (d.whitelist_and_filter.whitelist_users = linesToList(
-                          e.target.value
-                        ))
+                      (d) => (d.whitelist_and_filter.whitelist_users = next)
                     )
                   }
+                  entities={entities}
+                  allowedTypes={["group_member", "c2c_user"]}
+                  placeholder="下拉选择历史成员，或手动输入 member_openid"
                 />
               </div>
               <div className="field">
                 <label>
                   重点监控黑名单 member_openid（穿透时段、白名单与长度限制）
                 </label>
-                <textarea
-                  className="textarea"
-                  value={listToLines(
-                    config.whitelist_and_filter.blacklist_users
-                  )}
-                  onChange={(e) =>
+                <OpenIdMultiSelect
+                  values={config.whitelist_and_filter.blacklist_users}
+                  onChange={(next) =>
                     update(
-                      (d) =>
-                        (d.whitelist_and_filter.blacklist_users = linesToList(
-                          e.target.value
-                        ))
+                      (d) => (d.whitelist_and_filter.blacklist_users = next)
                     )
                   }
+                  entities={entities}
+                  allowedTypes={["group_member", "c2c_user"]}
+                  placeholder="下拉选择历史成员，或手动输入 member_openid"
                 />
               </div>
               <div>
@@ -1345,6 +1370,13 @@ export function ConfigView() {
             />
           </div>
         </div>
+      )}
+      {tab === "contacts" && (
+        <ContactsPanel
+          entities={entities}
+          loading={entitiesLoading}
+          onRefresh={onRefreshEntities}
+        />
       )}
     </div>
   );

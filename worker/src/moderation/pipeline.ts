@@ -148,14 +148,37 @@ export async function processGroupMessageEvent(
   }
 
   const senderId = extractMemberOpenid(author);
-  const senderName = String(author?.username ?? "").trim() || senderId || "群成员";
+  const rawUsername = String(author?.username ?? author?.nick ?? "").trim();
+  const senderName = rawUsername || senderId || "群成员";
   const rawText = normalizeCommandText(String(data.content ?? ""));
+  const memberRole = extractMemberRole(data);
+
+  // Persist seen group & member identity immediately regardless of enabled/scope/command
+  try {
+    const groupName = String(data.group_name ?? "").trim();
+    const previewParts: string[] = [];
+    const cleanPreview = rawText.replace(/<@!?[A-Za-z0-9_-]+>/g, " ").trim();
+    if (cleanPreview) previewParts.push(cleanPreview);
+    if (Array.isArray(data.attachments) && data.attachments.length > 0) {
+      previewParts.push(`[附件x${data.attachments.length}]`);
+    }
+    await repo.recordGroupInteraction({
+      groupOpenid,
+      groupName,
+      memberOpenid: senderId,
+      memberName: rawUsername,
+      memberRole,
+      preview: previewParts.join(" "),
+      nowMs,
+    });
+  } catch (err) {
+    console.warn("[AI-Inspection] 持久化群/成员实体信息失败:", err);
+  }
 
   const config = await repo.getConfig();
 
   // Always allow /audit commands through regardless of enabled/scope
   if (rawText === "/audit" || rawText.startsWith("/audit ")) {
-    const memberRole = extractMemberRole(data);
     console.log(
       `[AI-Inspection] 收到群 /audit 指令: group=${groupOpenid}, sender=${senderId}, role=${memberRole}, text=${rawText}`
     );
@@ -233,7 +256,6 @@ export async function processGroupMessageEvent(
     nowMs
   );
 
-  const memberRole = extractMemberRole(data);
   const botAdmins = getEffectiveBotAdmins(config, env);
 
   if (isBlacklisted) {

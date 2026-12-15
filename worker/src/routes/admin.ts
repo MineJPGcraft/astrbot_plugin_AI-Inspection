@@ -20,8 +20,14 @@ import {
 } from "../moderation/llm";
 import { evaluateSchedule } from "../moderation/schedule";
 import { QQOfficialClient } from "../qq/client";
-import type { Env } from "../types";
+import type { Env, QQEntityType } from "../types";
 import { executeCronTick } from "./cron";
+
+const VALID_ENTITY_TYPES = new Set<QQEntityType>([
+  "group",
+  "group_member",
+  "c2c_user",
+]);
 
 export interface AdminRouteDeps {
   fetchImpl?: typeof fetch;
@@ -287,6 +293,71 @@ export function createAdminRoutes(deps: AdminRouteDeps = {}) {
       return c.json({ ok: false, error: res.error }, 502);
     }
     return c.json({ ok: true });
+  });
+
+  router.get("/entities", async (c) => {
+    const repo = new D1Repository(c.env.DB);
+    const rawType = String(c.req.query("type") ?? "").trim();
+    const type = VALID_ENTITY_TYPES.has(rawType as QQEntityType)
+      ? (rawType as QQEntityType)
+      : "";
+    const q = c.req.query("q") ?? "";
+    const rawLimit = Number(c.req.query("limit") ?? 500);
+    const items = await repo.listEntities({
+      type,
+      q,
+      limit: Number.isFinite(rawLimit) ? rawLimit : 500,
+    });
+    return c.json({ items });
+  });
+
+  router.put("/entities/alias", async (c) => {
+    let body: { entity_type?: string; openid?: string; alias?: string };
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      return c.json({ error: "无效的 JSON 请求体" }, 400);
+    }
+    const entityType = String(body.entity_type ?? "").trim() as QQEntityType;
+    const openid = String(body.openid ?? "").trim();
+    const alias = String(body.alias ?? "");
+    if (!VALID_ENTITY_TYPES.has(entityType) || !openid) {
+      return c.json(
+        { error: "请提供有效的 entity_type (group/group_member/c2c_user) 与 openid" },
+        400
+      );
+    }
+    const repo = new D1Repository(c.env.DB);
+    const item = await repo.updateEntityAlias(
+      entityType,
+      openid,
+      alias,
+      deps.nowMs ? deps.nowMs() : Date.now()
+    );
+    return c.json({ ok: true, item });
+  });
+
+  router.delete("/entities", async (c) => {
+    let entityType = String(c.req.query("entity_type") ?? "").trim() as QQEntityType;
+    let openid = String(c.req.query("openid") ?? "").trim();
+    if (!entityType || !openid) {
+      try {
+        const body = (await c.req.json()) as {
+          entity_type?: string;
+          openid?: string;
+        };
+        entityType = String(body.entity_type ?? entityType).trim() as QQEntityType;
+        openid = String(body.openid ?? openid).trim();
+      } catch {
+        // ignore if no JSON body
+      }
+    }
+    if (!VALID_ENTITY_TYPES.has(entityType) || !openid) {
+      return c.json({ error: "请提供有效的 entity_type 与 openid" }, 400);
+    }
+    const repo = new D1Repository(c.env.DB);
+    const deleted = await repo.deleteEntity(entityType, openid);
+    return c.json({ ok: true, deleted });
   });
 
   return router;

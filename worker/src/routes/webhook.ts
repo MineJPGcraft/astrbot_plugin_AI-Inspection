@@ -116,7 +116,30 @@ export function createWebhookRoutes(deps: WebhookRouteDeps = {}) {
               if (!claimed) return;
             }
             const senderId = extractMemberOpenid(c2c.author);
+            const rawUsername = String(
+              c2c.author?.username ?? c2c.author?.nick ?? ""
+            ).trim();
             const rawText = normalizeCommandText(String(c2c.content ?? ""));
+
+            // Persist seen C2C user immediately regardless of command
+            if (senderId) {
+              try {
+                const previewParts: string[] = [];
+                if (rawText) previewParts.push(rawText);
+                if (Array.isArray(c2c.attachments) && c2c.attachments.length > 0) {
+                  previewParts.push(`[附件x${c2c.attachments.length}]`);
+                }
+                await repo.recordC2CInteraction({
+                  userOpenid: senderId,
+                  userName: rawUsername,
+                  preview: previewParts.join(" "),
+                  nowMs,
+                });
+              } catch (err) {
+                console.warn("[AI-Inspection] 持久化私聊用户实体信息失败:", err);
+              }
+            }
+
             if (
               senderId &&
               (rawText === "/audit" || rawText.startsWith("/audit "))
@@ -129,7 +152,7 @@ export function createWebhookRoutes(deps: WebhookRouteDeps = {}) {
                 rawText,
                 groupOpenid: "",
                 senderId,
-                senderName: String(c2c.author?.username ?? senderId),
+                senderName: rawUsername || senderId,
                 memberRole: "member",
                 isC2C: true,
                 config,
@@ -158,6 +181,29 @@ export function createWebhookRoutes(deps: WebhookRouteDeps = {}) {
               console.log(
                 `[AI-Inspection] 忽略非 /audit 私聊消息: sender=${senderId}, text=${rawText.slice(0, 40)}`
               );
+            }
+          } else if (eventType === "GROUP_ADD_ROBOT") {
+            const d = payload.d as Record<string, unknown>;
+            const groupOpenid = String(d.group_openid ?? d.group_id ?? "").trim();
+            const opMemberOpenid = String(d.op_member_openid ?? "").trim();
+            if (groupOpenid) {
+              await repo.recordGroupInteraction({
+                groupOpenid,
+                groupName: String(d.group_name ?? "").trim(),
+                memberOpenid: opMemberOpenid,
+                preview: "[机器人加入群聊]",
+                nowMs,
+              });
+            }
+          } else if (eventType === "FRIEND_ADD") {
+            const d = payload.d as Record<string, unknown>;
+            const userOpenid = String(d.openid ?? d.user_openid ?? "").trim();
+            if (userOpenid) {
+              await repo.recordC2CInteraction({
+                userOpenid,
+                preview: "[添加机器人为好友]",
+                nowMs,
+              });
             }
           } else {
             console.log(

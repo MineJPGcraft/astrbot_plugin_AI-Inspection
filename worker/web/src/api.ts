@@ -149,6 +149,21 @@ export interface PendingRecallRow {
   last_error: string;
 }
 
+export type QQEntityType = "group" | "group_member" | "c2c_user";
+
+export interface QQEntityRow {
+  entity_type: QQEntityType;
+  openid: string;
+  name: string;
+  alias: string;
+  last_group_openid: string;
+  last_role: string;
+  last_preview: string;
+  message_count: number;
+  first_seen_at: number;
+  last_seen_at: number;
+}
+
 export interface DashboardData {
   enabled: boolean;
   schedule: {
@@ -268,7 +283,45 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ group_openid, member_openid }),
     }),
+  getEntities: (params?: { type?: QQEntityType | ""; q?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.type) qs.set("type", params.type);
+    if (params?.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return requestJson<{ items: QQEntityRow[] }>(`/api/entities${suffix}`);
+  },
+  updateEntityAlias: (
+    entity_type: QQEntityType,
+    openid: string,
+    alias: string
+  ) =>
+    requestJson<{ ok: boolean; item: QQEntityRow | null }>(
+      "/api/entities/alias",
+      {
+        method: "PUT",
+        body: JSON.stringify({ entity_type, openid, alias }),
+      }
+    ),
+  deleteEntity: (entity_type: QQEntityType, openid: string) => {
+    const qs = new URLSearchParams({ entity_type, openid }).toString();
+    return requestJson<{ ok: boolean; deleted: boolean }>(`/api/entities?${qs}`, {
+      method: "DELETE",
+    });
+  },
 };
+
+export function getEntityDisplayName(entity?: QQEntityRow | null): string {
+  if (!entity) return "";
+  if (entity.alias.trim()) return entity.alias.trim();
+  if (entity.name.trim()) return entity.name.trim();
+  return "";
+}
+
+export function shortOpenid(openid: string): string {
+  const s = openid.trim();
+  if (s.length <= 14) return s;
+  return `${s.slice(0, 6)}…${s.slice(-4)}`;
+}
 
 export function formatTime(ms: number): string {
   if (!ms) return "-";

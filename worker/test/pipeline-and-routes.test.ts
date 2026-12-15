@@ -500,4 +500,134 @@ describe("Standalone Worker End-to-End Integration", () => {
     expect(res.ok).toBe(true);
     expect(res.sentId).toBe("MSG_OK");
   });
+
+  it("persists seen QQ groups, members, and C2C users for dropdown selection and supports alias editing", async () => {
+    const h = createTestHarness();
+    const headers = {
+      Authorization: "Bearer super_admin_password",
+      "Content-Type": "application/json",
+    };
+
+    // Even when group is NOT monitored yet, receiving a group message should persist group + member
+    await h.sendSignedWebhook({
+      op: 0,
+      id: "EV_ENT_GRP_1",
+      t: "GROUP_MESSAGE_CREATE",
+      d: {
+        id: "MSG_ENT_1",
+        group_openid: "GRP_UNMONITORED_1",
+        group_name: "测试技术群",
+        content: "大家好，这是一条普通消息",
+        author: {
+          member_openid: "MEM_ALICE",
+          username: "爱丽丝",
+          member_role: "admin",
+        },
+      },
+    });
+
+    // C2C message (even non-/audit) should persist c2c_user
+    await h.sendSignedWebhook({
+      op: 0,
+      id: "EV_ENT_C2C_1",
+      t: "C2C_MESSAGE_CREATE",
+      d: {
+        id: "MSG_ENT_C2C_1",
+        content: "你好机器人",
+        author: {
+          user_openid: "C2C_BOB",
+          username: "鲍勃",
+        },
+      },
+    });
+
+    const listResp = await h.app.fetch(
+      new Request("https://bot.example.com/api/entities", { headers }),
+      h.env
+    );
+    expect(listResp.status).toBe(200);
+    const listBody = (await listResp.json()) as {
+      items: Array<{
+        entity_type: string;
+        openid: string;
+        name: string;
+        alias: string;
+        last_group_openid: string;
+        last_role: string;
+        last_preview: string;
+        message_count: number;
+      }>;
+    };
+
+    const grp = listBody.items.find(
+      (i) => i.entity_type === "group" && i.openid === "GRP_UNMONITORED_1"
+    );
+    const mem = listBody.items.find(
+      (i) => i.entity_type === "group_member" && i.openid === "MEM_ALICE"
+    );
+    const c2c = listBody.items.find(
+      (i) => i.entity_type === "c2c_user" && i.openid === "C2C_BOB"
+    );
+
+    expect(grp).toBeDefined();
+    expect(grp?.name).toBe("测试技术群");
+    expect(grp?.last_preview).toContain("爱丽丝");
+    expect(mem).toBeDefined();
+    expect(mem?.name).toBe("爱丽丝");
+    expect(mem?.last_group_openid).toBe("GRP_UNMONITORED_1");
+    expect(mem?.last_role).toBe("admin");
+    expect(c2c).toBeDefined();
+    expect(c2c?.name).toBe("鲍勃");
+
+    // Set custom alias on group and ensure subsequent messages do NOT overwrite alias
+    const aliasResp = await h.app.fetch(
+      new Request("https://bot.example.com/api/entities/alias", {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({
+          entity_type: "group",
+          openid: "GRP_UNMONITORED_1",
+          alias: "我的核心群",
+        }),
+      }),
+      h.env
+    );
+    expect(aliasResp.status).toBe(200);
+
+    await h.sendSignedWebhook({
+      op: 0,
+      id: "EV_ENT_GRP_2",
+      t: "GROUP_MESSAGE_CREATE",
+      d: {
+        id: "MSG_ENT_2",
+        group_openid: "GRP_UNMONITORED_1",
+        content: "第二条消息",
+        author: { member_openid: "MEM_ALICE" },
+      },
+    });
+
+    const listResp2 = await h.app.fetch(
+      new Request("https://bot.example.com/api/entities?type=group", { headers }),
+      h.env
+    );
+    const listBody2 = (await listResp2.json()) as {
+      items: Array<{ openid: string; alias: string; name: string; message_count: number }>;
+    };
+    expect(listBody2.items).toHaveLength(1);
+    expect(listBody2.items[0].alias).toBe("我的核心群");
+    expect(listBody2.items[0].name).toBe("测试技术群");
+    expect(listBody2.items[0].message_count).toBe(2);
+
+    // Delete entity
+    const delResp = await h.app.fetch(
+      new Request(
+        "https://bot.example.com/api/entities?entity_type=c2c_user&openid=C2C_BOB",
+        { method: "DELETE", headers }
+      ),
+      h.env
+    );
+    expect(delResp.status).toBe(200);
+    const afterDel = await h.repo.listEntities({ type: "c2c_user" });
+    expect(afterDel).toHaveLength(0);
+  });
 });

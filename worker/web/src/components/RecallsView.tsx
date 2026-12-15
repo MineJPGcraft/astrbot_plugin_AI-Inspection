@@ -1,8 +1,15 @@
 import { useEffect, useState } from "react";
 import { Play, RefreshCw } from "lucide-react";
-import { api, formatTime, type PendingRecallRow } from "../api";
+import {
+  api,
+  formatTime,
+  getEntityDisplayName,
+  type PendingRecallRow,
+  type QQEntityRow,
+} from "../api";
+import { findEntityByOpenid } from "./OpenIdPicker";
 
-export function RecallsView() {
+export function RecallsView({ entities }: { entities: QQEntityRow[] }) {
   const [items, setItems] = useState<PendingRecallRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [running, setRunning] = useState(false);
@@ -101,14 +108,23 @@ export function RecallsView() {
                   </td>
                 </tr>
               ) : (
-                items.map((item) => (
+                items.map((item) => {
+                  const groupLabel = getEntityDisplayName(
+                    findEntityByOpenid(entities, item.group_openid, ["group"])
+                  );
+                  return (
                   <tr key={item.id}>
                     <td data-label="ID" className="mono">
                       #{item.id}
                     </td>
                     <td data-label="状态">{statusBadge(item.status)}</td>
-                    <td data-label="群 OpenID" className="mono">
-                      {item.group_openid}
+                    <td data-label="群 OpenID">
+                      {groupLabel && (
+                        <div style={{ fontWeight: 600 }}>{groupLabel}</div>
+                      )}
+                      <div className="mono hint" style={{ marginTop: 0 }}>
+                        {item.group_openid}
+                      </div>
                     </td>
                     <td data-label="消息 ID" className="mono">
                       {item.message_id}
@@ -121,7 +137,8 @@ export function RecallsView() {
                       {item.last_error || "-"}
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>

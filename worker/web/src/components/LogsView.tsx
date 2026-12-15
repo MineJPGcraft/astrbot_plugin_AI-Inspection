@@ -1,8 +1,15 @@
 import { useEffect, useState } from "react";
 import { RefreshCw, Search } from "lucide-react";
-import { api, formatTime, type ViolationLogRow } from "../api";
+import {
+  api,
+  formatTime,
+  getEntityDisplayName,
+  type QQEntityRow,
+  type ViolationLogRow,
+} from "../api";
+import { findEntityByOpenid, OpenIdSingleSelect } from "./OpenIdPicker";
 
-export function LogsView() {
+export function LogsView({ entities }: { entities: QQEntityRow[] }) {
   const [items, setItems] = useState<ViolationLogRow[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -54,17 +61,20 @@ export function LogsView() {
 
       <div className="card">
         <div className="filter-grid">
-          <input
-            className="input"
-            placeholder="按 group_openid 筛选"
+          <OpenIdSingleSelect
             value={groupOpenid}
-            onChange={(e) => setGroupOpenid(e.target.value)}
+            onChange={setGroupOpenid}
+            entities={entities}
+            allowedTypes={["group"]}
+            placeholder="按 QQ 群 / group_openid 筛选"
           />
-          <input
-            className="input"
-            placeholder="按 member_openid 筛选"
+          <OpenIdSingleSelect
             value={memberOpenid}
-            onChange={(e) => setMemberOpenid(e.target.value)}
+            onChange={setMemberOpenid}
+            entities={entities}
+            allowedTypes={["group_member"]}
+            preferGroupOpenid={groupOpenid.trim() || undefined}
+            placeholder="按成员 / member_openid 筛选"
           />
           <select
             className="select"
@@ -111,7 +121,21 @@ export function LogsView() {
                   </td>
                 </tr>
               ) : (
-                items.map((log) => (
+                items.map((log) => {
+                  const groupEntity = findEntityByOpenid(
+                    entities,
+                    log.group_openid,
+                    ["group"]
+                  );
+                  const groupLabel = getEntityDisplayName(groupEntity);
+                  const memberEntity = findEntityByOpenid(
+                    entities,
+                    log.member_openid,
+                    ["group_member"]
+                  );
+                  const memberLabel =
+                    getEntityDisplayName(memberEntity) || log.sender_name;
+                  return (
                   <tr key={log.id}>
                     <td
                       data-label="时间"
@@ -122,7 +146,7 @@ export function LogsView() {
                     </td>
                     <td data-label="群 / 成员">
                       <div>
-                        {log.sender_name}{" "}
+                        {memberLabel}{" "}
                         {log.member_role !== "member" && (
                           <span className="badge badge-warn">
                             {log.member_role}
@@ -130,7 +154,9 @@ export function LogsView() {
                         )}
                       </div>
                       <div className="hint mono">成员: {log.member_openid}</div>
-                      <div className="hint mono">群: {log.group_openid}</div>
+                      <div className="hint mono">
+                        群: {groupLabel ? `${groupLabel} (${log.group_openid})` : log.group_openid}
+                      </div>
                     </td>
                     <td data-label="分类与来源">
                       <div>
@@ -195,7 +221,8 @@ export function LogsView() {
                       <div className="hint">理由：{log.reason}</div>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>

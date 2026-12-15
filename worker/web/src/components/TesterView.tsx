@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { FlaskConical, Unlock } from "lucide-react";
-import { api } from "../api";
+import { api, type QQEntityRow } from "../api";
+import { OpenIdSingleSelect } from "./OpenIdPicker";
 
-export function TesterView() {
+export function TesterView({ entities }: { entities: QQEntityRow[] }) {
   const [text, setText] = useState("");
   const [imageUrl, setImageUrl] = useState("");
   const [senderName, setSenderName] = useState("测试成员");
@@ -176,20 +177,28 @@ export function TesterView() {
           )}
           <div className="field">
             <label>群 group_openid</label>
-            <input
-              className="input mono"
+            <OpenIdSingleSelect
               value={unmuteGroup}
-              onChange={(e) => setUnmuteGroup(e.target.value)}
-              placeholder="例如：E4A2..."
+              onChange={setUnmuteGroup}
+              entities={entities}
+              allowedTypes={["group"]}
+              placeholder="下拉选择 QQ 群，或输入 group_openid"
             />
           </div>
           <div className="field">
             <label>成员 member_openid</label>
-            <input
-              className="input mono"
+            <OpenIdSingleSelect
               value={unmuteMember}
-              onChange={(e) => setUnmuteMember(e.target.value)}
-              placeholder="例如：EC58..."
+              onChange={setUnmuteMember}
+              onSelectEntity={(entity) => {
+                if (!unmuteGroup.trim() && entity.last_group_openid) {
+                  setUnmuteGroup(entity.last_group_openid);
+                }
+              }}
+              entities={entities}
+              allowedTypes={["group_member"]}
+              preferGroupOpenid={unmuteGroup.trim() || undefined}
+              placeholder="下拉选择群成员，或输入 member_openid"
             />
           </div>
           <button

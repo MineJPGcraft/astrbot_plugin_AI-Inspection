@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   Activity,
   Clock,
@@ -11,7 +11,7 @@ import {
   Shield,
   Sun,
 } from "lucide-react";
-import { api } from "./api";
+import { api, type QQEntityRow } from "./api";
 import { ConfigView } from "./components/ConfigView";
 import { DashboardView } from "./components/DashboardView";
 import { LogsView } from "./components/LogsView";
@@ -56,6 +56,20 @@ export default function App() {
   const [loginErr, setLoginErr] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [page, setPage] = useState<PageKey>("dashboard");
+  const [entities, setEntities] = useState<QQEntityRow[]>([]);
+  const [entitiesLoading, setEntitiesLoading] = useState(false);
+
+  const loadEntities = useCallback(async () => {
+    setEntitiesLoading(true);
+    try {
+      const res = await api.getEntities();
+      setEntities(res.items);
+    } catch {
+      // keep existing cached list on transient error
+    } finally {
+      setEntitiesLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     applyTheme(theme);
@@ -106,6 +120,14 @@ export default function App() {
   useEffect(() => {
     void checkAuth();
   }, []);
+
+  useEffect(() => {
+    if (authState.authenticated) {
+      void loadEntities();
+    } else {
+      setEntities([]);
+    }
+  }, [authState.authenticated, loadEntities]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -330,11 +352,17 @@ export default function App() {
       </header>
 
       <main className="main">
-        {page === "dashboard" && <DashboardView />}
-        {page === "config" && <ConfigView />}
-        {page === "logs" && <LogsView />}
-        {page === "recalls" && <RecallsView />}
-        {page === "tester" && <TesterView />}
+        {page === "dashboard" && <DashboardView entities={entities} />}
+        {page === "config" && (
+          <ConfigView
+            entities={entities}
+            entitiesLoading={entitiesLoading}
+            onRefreshEntities={loadEntities}
+          />
+        )}
+        {page === "logs" && <LogsView entities={entities} />}
+        {page === "recalls" && <RecallsView entities={entities} />}
+        {page === "tester" && <TesterView entities={entities} />}
       </main>
 
       {/* Mobile Bottom Navigation */}

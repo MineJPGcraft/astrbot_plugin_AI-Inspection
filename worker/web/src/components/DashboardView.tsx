@@ -1,8 +1,15 @@
 import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
-import { api, type DashboardData, formatTime } from "../api";
+import {
+  api,
+  type DashboardData,
+  formatTime,
+  getEntityDisplayName,
+  type QQEntityRow,
+} from "../api";
+import { findEntityByOpenid } from "./OpenIdPicker";
 
-export function DashboardView() {
+export function DashboardView({ entities }: { entities: QQEntityRow[] }) {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
@@ -201,7 +208,17 @@ export function DashboardView() {
                     </tr>
                   </thead>
                   <tbody>
-                    {data.recent_violations.map((log) => (
+                    {data.recent_violations.map((log) => {
+                      const groupLabel = getEntityDisplayName(
+                        findEntityByOpenid(entities, log.group_openid, ["group"])
+                      );
+                      const memberLabel =
+                        getEntityDisplayName(
+                          findEntityByOpenid(entities, log.member_openid, [
+                            "group_member",
+                          ])
+                        ) || log.sender_name;
+                      return (
                       <tr key={log.id}>
                         <td
                           data-label="时间"
@@ -211,9 +228,12 @@ export function DashboardView() {
                           {formatTime(log.created_at)}
                         </td>
                         <td data-label="群 / 发送者">
-                          <div>{log.sender_name}</div>
+                          <div>{memberLabel}</div>
                           <div className="hint mono">
-                            群: {log.group_openid}
+                            群:{" "}
+                            {groupLabel
+                              ? `${groupLabel} (${log.group_openid})`
+                              : log.group_openid}
                           </div>
                         </td>
                         <td data-label="分类与置信度">
@@ -252,7 +272,8 @@ export function DashboardView() {
                           <div className="hint">原因：{log.reason}</div>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

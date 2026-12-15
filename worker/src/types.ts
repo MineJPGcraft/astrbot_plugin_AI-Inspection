@@ -180,6 +180,7 @@ export interface QQAttachment {
 export interface QQAuthor {
   id?: string;
   username?: string;
+  nick?: string;
   bot?: boolean;
   member_openid?: string;
   user_openid?: string;
@@ -195,6 +196,7 @@ export interface QQGroupMessageData {
   timestamp?: string;
   group_openid?: string;
   group_id?: string;
+  group_name?: string;
   author?: QQAuthor;
   attachments?: QQAttachment[];
   message_type?: number;
@@ -260,4 +262,19 @@ export interface RuntimeStats {
   total_recalled: number;
   total_muted: number;
   total_errors: number;
+}
+
+export type QQEntityType = "group" | "group_member" | "c2c_user";
+
+export interface QQEntityRow {
+  entity_type: QQEntityType;
+  openid: string;
+  name: string;
+  alias: string;
+  last_group_openid: string;
+  last_role: string;
+  last_preview: string;
+  message_count: number;
+  first_seen_at: number;
+  last_seen_at: number;
 }
