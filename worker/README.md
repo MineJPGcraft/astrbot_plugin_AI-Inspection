@@ -30,8 +30,9 @@
 - **固定 QQ 会话管理员审计通知**
   - 支持配置多个固定 QQ 群（`group_openid`）或 QQ 私聊（`user_openid`）接收违规报告。
   - 通知内容包含**来源群名称与 ID**、发送者、违规分类、置信度、判定原因、执行/撤回/禁言状态及消息摘要。
-- **外部 Cron Trigger 延时撤回提醒**
-  - 群内违规提醒发送后写入 D1 `pending_recalls`，由外部定时任务周期调用 `/api/cron/tick` 完成自动撤回与数据库例行清理。
+- **原生 + 外部双模式 Cron 延时撤回**
+  - 群内违规提醒发送后写入 D1 `pending_recalls`。
+  - 默认已内置 Cloudflare 原生 Cron Trigger（`[triggers] crons = ["* * * * *"]`，每分钟自动执行 `scheduled` 处理器），零外部依赖开箱即用；同时保留外部 HTTP 触发端点 `/api/cron/tick` 以便需要更高触发精度（如 15~30 秒）时使用。
 - **一体化 Web 管理后台**
   - 浅色 / 深色 / 跟随系统三态主题切换 + 桌面侧边栏 / 移动端顶部栏与底部 5 Tab 响应式适配。
   - 概览看板、8 大分组可视化配置、审计日志筛选、延时撤回队列手动触发、在线试运行与快捷解禁。
@@ -49,7 +50,8 @@ QQ 开放平台 ──(Ed25519 Webhook POST /webhook/qq)──▶ Cloudflare Wor
                                                        │     ├── 本地敏感词 / OpenAI 兼容多模态 LLM
                                                        │     ├── QQ OpenAPI (撤回/禁言/群提醒/固定会话告警)
                                                        │     └── 写入 Cloudflare D1 (配置/日志/上下文/撤回队列)
-外部 Cron 服务 ──(Bearer CRON_SECRET /api/cron/tick)──▶ 消费 pending_recalls + 定期清理过期数据
+Cloudflare 原生 Cron (* * * * *) ───┐
+外部 Cron 服务 (/api/cron/tick) ────┴──▶ 消费 pending_recalls + 定期清理过期数据
 管理员浏览器 ──(HTTPS + HMAC HttpOnly Cookie)────────▶ Workers Static Assets (React SPA) + /api/*
 ```
 
@@ -113,7 +115,7 @@ npx wrangler secret put ADMIN_OPENIDS    # 可选：初始机器人管理员 Ope
 | `QQ_APP_ID` | 推荐必填 | QQ 官方机器人 AppID（留空时回退读取 Web 后台 D1 高级配置） |
 | `QQ_APP_SECRET` | 推荐必填 | QQ 官方机器人 AppSecret（用于 Webhook Ed25519 验签与换取 `access_token`） |
 | `ADMIN_PASSWORD` | 必填 | Web 管理后台登录密码（也支持以 `Authorization: Bearer <ADMIN_PASSWORD>` 调管理 API） |
-| `CRON_SECRET` | 推荐必填 | `/api/cron/tick` 外部定时任务鉴权令牌 |
+| `CRON_SECRET` | 可选 | 仅在使用外部 HTTP Cron 调用 `/api/cron/tick` 时需要；若仅使用 Cloudflare 原生 Cron 可不配置 |
 | `SESSION_SECRET` | 可选 | 签发后台登录 Cookie 的 HMAC 密钥 |
 | `ADMIN_OPENIDS` | 可选 | 逗号分隔的机器人管理员 OpenID，与后台「机器人管理员」列表取并集 |
 | `VERIFY_QQ_SIGNATURE` | 可选 | 是否强制校验 QQ Webhook Ed25519 签名，默认 `"true"`（仅调试可设为 `"false"`） |
@@ -148,9 +150,24 @@ npm run deploy
 
 ---
 
-## 配置外部 Cron Trigger（延时撤回群内提醒）
+## 延时自动撤回与 Cron 触发配置
 
-如果在后台「处置与 QQ 通知」中设置了 **提醒延时自动撤回（秒）**（例如 `30` 秒），请使用任意外部定时调度服务（如 cron-job.org、GitHub Actions、Uptime Kuma、自建服务器 `crontab` 等）每隔 **15 ~ 30 秒** 请求一次：
+### 方式一：Cloudflare 原生 Cron Trigger（默认已内置，推荐）
+
+本项目已在 `worker/wrangler.toml` 中声明：
+
+```toml
+[triggers]
+crons = ["* * * * *"]
+```
+
+执行 `npm run deploy` 后，Cloudflare 会每分钟自动调用 Worker 导出的 `scheduled` 处理器，无需任何外部定时服务或 `CRON_SECRET`。
+
+> **延时建议**：原生 Cron 最小间隔为 60 秒，而 QQ 官方机器人撤回自身消息的平台时限为 2 分钟（120 秒）。因此使用原生 Cron 时，后台「提醒延时自动撤回（秒）」建议设置为 **15 ~ 55 秒**（例如 `30` 秒），即可确保在 120 秒窗口内稳定撤回。
+
+### 方式二：外部 Cron Trigger（可选保留，适合更高精度）
+
+如果你希望每 **15 ~ 30 秒** 触发一次更高精度的撤回，仍可使用任意外部定时服务（如 cron-job.org、Uptime Kuma、自建服务器 `crontab` 等）并配置 `CRON_SECRET`：
 
 ```bash
 curl -X POST "https://<你的域名>/api/cron/tick" \
@@ -166,8 +183,8 @@ curl "https://<你的域名>/api/cron/tick?token=<你的 CRON_SECRET>"
 也支持通过自定义请求头 `X-Cron-Secret: <你的 CRON_SECRET>` 鉴权。
 
 > **说明**：
-> - QQ 官方机器人撤回自己发送的消息有 **2 分钟（120 秒）** 平台时限，超出 130 秒仍未成功撤回的任务会自动标记为 `expired`。
-> - `/api/cron/tick` 同时内置每 10 分钟节流一次的自动清理（清理过期去重键、限流桶、24 小时前聊天上下文与 7 天前已结束的撤回队列记录）。
+> - 超出 130 秒仍未成功撤回的队列任务会自动标记为 `expired`。
+> - 原生 `scheduled` 与外部 `/api/cron/tick` 共用同一套 `executeCronTick()` 逻辑，均内置每 10 分钟节流一次的自动清理（清理过期去重键、限流桶、24 小时前聊天上下文与 7 天前已结束的撤回队列记录）。
 
 ---
 

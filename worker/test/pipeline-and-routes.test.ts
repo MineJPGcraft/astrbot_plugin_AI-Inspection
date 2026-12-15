@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createDefaultConfig, MASKED_SECRET } from "../src/config/defaults";
 import { D1Repository } from "../src/db/repo";
-import { createApp } from "../src/index";
+import { createApp, createWorkerHandler } from "../src/index";
 import { TOOL_NAME } from "../src/moderation/llm";
 import { signQQValidation } from "../src/qq/signature";
 import type { Env } from "../src/types";
@@ -945,5 +945,60 @@ describe("Standalone Worker End-to-End Integration", () => {
     );
     expect(purgeAllEntities.status).toBe(200);
     expect((await h.repo.listEntities()).length).toBe(0);
+  });
+
+  it("executes delayed recall queue via native Cloudflare Cron scheduled handler without requiring CRON_SECRET", async () => {
+    const startMs = Date.parse("2026-12-15T16:00:00+08:00");
+    let now = startMs;
+    const db = createMockD1();
+    const repo = new D1Repository(db);
+    const recalledUrls: string[] = [];
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("getAppAccessToken")) {
+        return new Response(
+          JSON.stringify({ access_token: "tok_native_cron", expires_in: 7200 }),
+          { status: 200 }
+        );
+      }
+      if (method === "DELETE" && url.includes("/messages/")) {
+        recalledUrls.push(url);
+        return new Response(null, { status: 204 });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    await repo.enqueuePendingRecall("GRP_CRON", "MSG_NOTICE_1", 30, startMs);
+    expect(await repo.countPendingRecalls()).toBe(1);
+
+    // Advance 35s and trigger native Cloudflare scheduled() with CRON_SECRET omitted
+    now = startMs + 35_000;
+    const handler = createWorkerHandler({
+      fetchImpl: mockFetch,
+      nowMs: () => now,
+    });
+    const waitPromises: Promise<unknown>[] = [];
+    const envNoCronSecret: Env = {
+      DB: db,
+      QQ_APP_ID: "102000123",
+      QQ_APP_SECRET: "secret_123",
+    };
+
+    handler.scheduled(
+      { cron: "* * * * *", scheduledTime: now } as ScheduledController,
+      envNoCronSecret,
+      {
+        waitUntil: (p: Promise<unknown>) => waitPromises.push(p),
+        passThroughOnException: () => undefined,
+      } as unknown as ExecutionContext
+    );
+
+    await Promise.all(waitPromises);
+    expect(recalledUrls.some((u) => u.includes("/groups/GRP_CRON/messages/MSG_NOTICE_1"))).toBe(
+      true
+    );
+    expect(await repo.countPendingRecalls()).toBe(0);
   });
 });

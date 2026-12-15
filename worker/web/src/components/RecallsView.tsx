@@ -90,8 +90,9 @@ export function RecallsView({ entities }: { entities: QQEntityRow[] }) {
         <div>
           <h1>延时撤回队列</h1>
           <div className="page-sub">
-            外部定时服务周期请求 <code>POST /api/cron/tick</code>（携带{" "}
-            <code>Authorization: Bearer &lt;CRON_SECRET&gt;</code>）消费本队列
+            由 Cloudflare 原生 Cron（每分钟自动触发）消费，也兼容外部定时请求{" "}
+            <code>POST /api/cron/tick</code>（携带{" "}
+            <code>Authorization: Bearer &lt;CRON_SECRET&gt;</code>）
           </div>
         </div>
         <div className="row">

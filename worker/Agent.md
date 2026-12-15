@@ -25,7 +25,7 @@
 
 ```text
 worker/
-├── wrangler.toml                  # Cloudflare Workers / D1 / Static Assets 配置 (keep_vars = true)
+├── wrangler.toml                  # Cloudflare Workers / D1 / Static Assets / 原生 Cron 配置 (keep_vars = true)
 ├── package.json                   # 脚本与依赖
 ├── tsconfig.json                  # Worker 后端 TS 配置
 ├── tsconfig.web.json              # Web 前端 TS 配置
@@ -37,7 +37,7 @@ worker/
 │   └── 0002_qq_entities.sql       # 增量迁移：qq_entities 与 qq_group_memberships
 ├── public/                        # Vite 构建产物（Workers Static Assets 目录）
 ├── src/
-│   ├── index.ts                   # Hono 应用工厂 createApp()、全局 onError、路由挂载与 ASSETS 兜底
+│   ├── index.ts                   # Hono 应用工厂 createApp()、createWorkerHandler()（导出 fetch + 原生 scheduled）与 ASSETS 兜底
 │   ├── types.ts                   # Env、AppConfig、QQ 事件、D1 行类型等全部类型定义
 │   ├── auth.ts                    # HMAC-SHA256 HttpOnly Cookie、ADMIN_PASSWORD 与 CRON_SECRET 常量时间鉴权
 │   ├── config/
@@ -160,7 +160,7 @@ worker/
 | --- | --- | --- | --- |
 | `GET /health` | 无 | 无 | `200 { status: "ok", service: "ai-inspection-worker" }` |
 | `POST /webhook/qq` | Ed25519 签名（`op=13` 除外） | QQ Webhook Payload | `op=13`: `{ plain_token, signature }`；`op=0`: 立即返回 `200 { op: 12, d: 0 }` |
-| `POST /api/cron/tick`<br>`GET /api/cron/tick` | `CRON_SECRET`（支持 `Authorization: Bearer`、`X-Cron-Secret` 或 `?token=`） | 无 | `{ ok, processed, recalled, expired, failed, retried, housekeeping: { ran, deleted } }` |
+| `POST /api/cron/tick`<br>`GET /api/cron/tick` | `CRON_SECRET`（支持 `Authorization: Bearer`、`X-Cron-Secret` 或 `?token=`） | 无 | `{ ok, processed, recalled, expired, failed, retried, housekeeping: { ran, deleted } }`（同时默认导出 `scheduled` 供 Cloudflare 原生 Cron `[triggers] crons = ["* * * * *"]` 调用，原生调用无需 `CRON_SECRET`） |
 
 ### 5.2 管理后台认证接口
 

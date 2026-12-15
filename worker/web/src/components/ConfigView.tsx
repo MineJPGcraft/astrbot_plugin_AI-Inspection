@@ -954,7 +954,9 @@ export function ConfigView({
                     )
                   }
                 />
-                <div className="hint">由外部 Cron 消费，建议 15~90 秒</div>
+                <div className="hint">
+                  原生 Cron 每分钟触发（建议设 15~55 秒），外部 Cron 可设 15~90 秒
+                </div>
               </div>
             </div>
 

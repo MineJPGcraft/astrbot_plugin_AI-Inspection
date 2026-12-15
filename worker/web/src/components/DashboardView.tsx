@@ -134,14 +134,14 @@ export function DashboardView({ entities }: { entities: QQEntityRow[] }) {
                   </span>
                 </div>
                 <div className="kv-row">
-                  <span className="kv-label">外部 Cron 鉴权</span>
+                  <span className="kv-label">定时撤回触发</span>
                   <span className="kv-value">
                     <span
-                      className={`badge ${data.env_status.has_cron_secret ? "badge-ok" : "badge-danger"}`}
+                      className={`badge ${data.env_status.has_cron_secret ? "badge-ok" : "badge-info"}`}
                     >
                       {data.env_status.has_cron_secret
-                        ? "已配置 CRON_SECRET"
-                        : "未配置 CRON_SECRET"}
+                        ? "原生 Cron + 外部 /api/cron/tick"
+                        : "原生 Cron（未启用外部令牌）"}
                     </span>
                   </span>
                 </div>

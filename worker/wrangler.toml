@@ -9,6 +9,11 @@ binding = "ASSETS"
 not_found_handling = "single-page-application"
 run_worker_first = ["/webhook/*", "/api/*"]
 
+# Cloudflare 原生 Cron Trigger（每分钟执行一次 scheduled，消费延时撤回队列与定期清理）
+# 仍同时保留外部 HTTP 触发端点 POST/GET /api/cron/tick（需配置 CRON_SECRET）
+[triggers]
+crons = ["* * * * *"]
+
 # 请通过 `npx wrangler d1 create ai-inspection-db` 创建 D1 数据库后替换 database_id
 [[d1_databases]]
 binding = "DB"

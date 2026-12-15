@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { createAdminRoutes } from "./routes/admin";
-import { createCronRoutes } from "./routes/cron";
+import { createCronRoutes, executeCronTick } from "./routes/cron";
 import { createWebhookRoutes } from "./routes/webhook";
 import type { Env } from "./types";
 
@@ -62,5 +62,33 @@ export function createApp(deps: AppFactoryDeps = {}) {
   return app;
 }
 
-const app = createApp();
-export default app;
+export function createWorkerHandler(deps: AppFactoryDeps = {}) {
+  const app = createApp(deps);
+  return {
+    fetch: (request: Request, env: Env, ctx?: ExecutionContext) =>
+      app.fetch(request, env, ctx),
+    scheduled: (
+      controller: ScheduledController,
+      env: Env,
+      ctx: ExecutionContext
+    ) => {
+      const task = executeCronTick(env, {
+        fetchImpl: deps.fetchImpl,
+        nowMs: deps.nowMs ? deps.nowMs() : Date.now(),
+      })
+        .then((res) => {
+          if (res.processed > 0 || res.housekeeping.ran) {
+            console.log(
+              `[AI-Inspection] 原生 Cron (${controller.cron}) 执行完成: processed=${res.processed}, recalled=${res.recalled}, expired=${res.expired}, failed=${res.failed}, housekeeping=${res.housekeeping.ran}`
+            );
+          }
+        })
+        .catch((err) => {
+          console.error("[AI-Inspection] 原生 Cron 执行异常:", err);
+        });
+      ctx.waitUntil(task);
+    },
+  };
+}
+
+export default createWorkerHandler();
