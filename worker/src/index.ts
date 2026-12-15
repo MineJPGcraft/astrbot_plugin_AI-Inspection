@@ -13,6 +13,16 @@ export interface AppFactoryDeps {
 export function createApp(deps: AppFactoryDeps = {}) {
   const app = new Hono<{ Bindings: Env }>();
 
+  app.onError((err, c) => {
+    console.error("[AI-Inspection] Unhandled request error:", err);
+    return c.json(
+      {
+        error: err instanceof Error ? err.message : String(err),
+      },
+      500
+    );
+  });
+
   app.get("/health", (c) => {
     return c.json({ status: "ok", service: "ai-inspection-worker" });
   });

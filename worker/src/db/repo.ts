@@ -1,6 +1,7 @@
 import {
   mergeWithDefaults,
 } from "../config/defaults";
+import { SCHEMA_STATEMENTS } from "./schema";
 import type {
   AppConfig,
   PendingRecallRow,
@@ -10,6 +11,7 @@ import type {
 
 const MAIN_CONFIG_KEY = "main_config";
 const LAST_CLEANUP_KEY = "last_cleanup_at";
+const initializedDbs = new WeakMap<D1Database, Promise<void>>();
 
 export interface ViolationLogInsert {
   group_openid: string;
@@ -47,10 +49,37 @@ export interface ViolationLogQuery {
 }
 
 export class D1Repository {
-  constructor(private readonly db: D1Database) {}
+  constructor(private readonly db: D1Database | undefined) {}
+
+  private requireDb(): D1Database {
+    if (!this.db) {
+      throw new Error(
+        "未找到 Cloudflare D1 数据库绑定 (env.DB)，请在 Workers 设置 -> Bindings 中添加名为 DB 的 D1 绑定，或检查 wrangler.toml。"
+      );
+    }
+    return this.db;
+  }
+
+  async ensureSchema(): Promise<D1Database> {
+    const db = this.requireDb();
+    let ready = initializedDbs.get(db);
+    if (!ready) {
+      ready = db
+        .batch(SCHEMA_STATEMENTS.map((sql) => db.prepare(sql)))
+        .then(() => undefined)
+        .catch((err) => {
+          initializedDbs.delete(db);
+          throw err;
+        });
+      initializedDbs.set(db, ready);
+    }
+    await ready;
+    return db;
+  }
 
   async getConfig(): Promise<AppConfig> {
-    const row = await this.db
+    const db = await this.ensureSchema();
+    const row = await db
       .prepare("SELECT value_json FROM app_config WHERE key = ?")
       .bind(MAIN_CONFIG_KEY)
       .first<{ value_json: string }>();
@@ -65,8 +94,9 @@ export class D1Repository {
   }
 
   async saveConfig(config: AppConfig, nowMs = Date.now()): Promise<AppConfig> {
+    const db = await this.ensureSchema();
     const normalized = mergeWithDefaults(config);
-    await this.db
+    await db
       .prepare(
         "INSERT INTO app_config (key, value_json, updated_at) VALUES (?, ?, ?) " +
           "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at"
@@ -80,7 +110,8 @@ export class D1Repository {
     appId: string,
     nowMs = Date.now()
   ): Promise<string | null> {
-    const row = await this.db
+    const db = await this.ensureSchema();
+    const row = await db
       .prepare(
         "SELECT access_token, expires_at FROM qq_tokens WHERE app_id = ?"
       )
@@ -98,7 +129,8 @@ export class D1Repository {
     expiresAtMs: number,
     nowMs = Date.now()
   ): Promise<void> {
-    await this.db
+    const db = await this.ensureSchema();
+    await db
       .prepare(
         "INSERT INTO qq_tokens (app_id, access_token, expires_at, updated_at) VALUES (?, ?, ?, ?) " +
           "ON CONFLICT(app_id) DO UPDATE SET access_token = excluded.access_token, expires_at = excluded.expires_at, updated_at = excluded.updated_at"
@@ -113,7 +145,8 @@ export class D1Repository {
    */
   async claimEvent(eventId: string, nowMs = Date.now()): Promise<boolean> {
     if (!eventId) return true;
-    const result = await this.db
+    const db = await this.ensureSchema();
+    const result = await db
       .prepare(
         "INSERT OR IGNORE INTO processed_events (event_id, created_at) VALUES (?, ?)"
       )
@@ -127,7 +160,8 @@ export class D1Repository {
     count: number
   ): Promise<string[]> {
     if (count <= 0) return [];
-    const { results } = await this.db
+    const db = await this.ensureSchema();
+    const { results } = await db
       .prepare(
         "SELECT summary FROM group_messages WHERE group_openid = ? ORDER BY created_at DESC, id DESC LIMIT ?"
       )
@@ -157,9 +191,10 @@ export class D1Repository {
     }
     if (parts.length === 0) return;
 
+    const db = await this.ensureSchema();
     const label = senderName || senderId || "群成员";
     const summary = `${label}: ${parts.join(" ")}`;
-    await this.db
+    await db
       .prepare(
         "INSERT INTO group_messages (group_openid, sender_id, sender_name, summary, created_at) VALUES (?, ?, ?, ?, ?)"
       )
@@ -176,8 +211,9 @@ export class D1Repository {
     nowMs = Date.now()
   ): Promise<boolean> {
     if (limitPerMinute <= 0) return true;
+    const db = await this.ensureSchema();
     const minuteBucket = Math.floor(nowMs / 60_000);
-    const row = await this.db
+    const row = await db
       .prepare(
         "INSERT INTO rate_limit_buckets (group_openid, minute_bucket, count) VALUES (?, ?, 1) " +
           "ON CONFLICT(group_openid, minute_bucket) DO UPDATE SET count = count + 1 RETURNING count"
@@ -193,8 +229,9 @@ export class D1Repository {
     windowMinutes: number,
     nowMs = Date.now()
   ): Promise<number> {
+    const db = await this.ensureSchema();
     const cutoff = nowMs - Math.max(1, windowMinutes) * 60_000;
-    const row = await this.db
+    const row = await db
       .prepare(
         "SELECT COUNT(*) AS cnt FROM violation_logs " +
           "WHERE group_openid = ? AND member_openid = ? AND is_privileged = 0 AND created_at >= ?"
@@ -205,8 +242,9 @@ export class D1Repository {
   }
 
   async insertViolationLog(entry: ViolationLogInsert): Promise<number> {
+    const db = await this.ensureSchema();
     const nowMs = entry.created_at ?? Date.now();
-    const res = await this.db
+    const res = await db
       .prepare(
         `INSERT INTO violation_logs (
           group_openid, member_openid, sender_name, member_role, message_id,
@@ -248,6 +286,7 @@ export class D1Repository {
   async listViolationLogs(
     query: ViolationLogQuery = {}
   ): Promise<{ items: ViolationLogRow[]; total: number }> {
+    const db = await this.ensureSchema();
     const page = Math.max(1, query.page ?? 1);
     const pageSize = Math.max(1, Math.min(100, query.pageSize ?? 20));
     const offset = (page - 1) * pageSize;
@@ -273,12 +312,15 @@ export class D1Repository {
     }
 
     const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-    const countRow = await this.db
-      .prepare(`SELECT COUNT(*) AS cnt FROM violation_logs ${where}`)
-      .bind(...params)
-      .first<{ cnt: number }>();
+    const countStmt = db.prepare(
+      `SELECT COUNT(*) AS cnt FROM violation_logs ${where}`
+    );
+    const countRow =
+      params.length > 0
+        ? await countStmt.bind(...params).first<{ cnt: number }>()
+        : await countStmt.first<{ cnt: number }>();
 
-    const { results } = await this.db
+    const { results } = await db
       .prepare(
         `SELECT * FROM violation_logs ${where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`
       )
@@ -297,8 +339,9 @@ export class D1Repository {
     delaySeconds: number,
     nowMs = Date.now()
   ): Promise<void> {
+    const db = await this.ensureSchema();
     const recallAt = nowMs + Math.max(1, delaySeconds) * 1000;
-    await this.db
+    await db
       .prepare(
         "INSERT INTO pending_recalls (group_openid, message_id, recall_at, created_at, attempts, status, last_error) " +
           "VALUES (?, ?, ?, ?, 0, 'pending', '')"
@@ -311,7 +354,8 @@ export class D1Repository {
     nowMs = Date.now(),
     limit = 30
   ): Promise<PendingRecallRow[]> {
-    const { results } = await this.db
+    const db = await this.ensureSchema();
+    const { results } = await db
       .prepare(
         "SELECT * FROM pending_recalls WHERE status = 'pending' AND recall_at <= ? ORDER BY recall_at ASC LIMIT ?"
       )
@@ -321,7 +365,8 @@ export class D1Repository {
   }
 
   async listPendingRecalls(limit = 50): Promise<PendingRecallRow[]> {
-    const { results } = await this.db
+    const db = await this.ensureSchema();
+    const { results } = await db
       .prepare(
         "SELECT * FROM pending_recalls ORDER BY id DESC LIMIT ?"
       )
@@ -331,7 +376,8 @@ export class D1Repository {
   }
 
   async countPendingRecalls(): Promise<number> {
-    const row = await this.db
+    const db = await this.ensureSchema();
+    const row = await db
       .prepare(
         "SELECT COUNT(*) AS cnt FROM pending_recalls WHERE status = 'pending'"
       )
@@ -345,7 +391,8 @@ export class D1Repository {
     attempts: number,
     lastError: string
   ): Promise<void> {
-    await this.db
+    const db = await this.ensureSchema();
+    await db
       .prepare(
         "UPDATE pending_recalls SET status = ?, attempts = ?, last_error = ? WHERE id = ?"
       )
@@ -354,7 +401,8 @@ export class D1Repository {
   }
 
   async bumpStat(key: keyof RuntimeStats, delta = 1): Promise<void> {
-    await this.db
+    const db = await this.ensureSchema();
+    await db
       .prepare(
         "INSERT INTO runtime_stats (key, value) VALUES (?, ?) " +
           "ON CONFLICT(key) DO UPDATE SET value = value + excluded.value"
@@ -364,6 +412,7 @@ export class D1Repository {
   }
 
   async getStats(): Promise<RuntimeStats> {
+    const db = await this.ensureSchema();
     const stats: RuntimeStats = {
       total_checked: 0,
       total_violated: 0,
@@ -371,7 +420,7 @@ export class D1Repository {
       total_muted: 0,
       total_errors: 0,
     };
-    const { results } = await this.db
+    const { results } = await db
       .prepare("SELECT key, value FROM runtime_stats")
       .all<{ key: string; value: number }>();
     for (const row of results ?? []) {
@@ -385,7 +434,8 @@ export class D1Repository {
   async getCategoryBreakdown(): Promise<
     Array<{ category_key: string; category_name: string; count: number }>
   > {
-    const { results } = await this.db
+    const db = await this.ensureSchema();
+    const { results } = await db
       .prepare(
         "SELECT category_key, MAX(category_name) AS category_name, COUNT(*) AS count " +
           "FROM violation_logs GROUP BY category_key ORDER BY count DESC LIMIT 12"
@@ -406,7 +456,8 @@ export class D1Repository {
     nowMs = Date.now(),
     minIntervalMs = 10 * 60_000
   ): Promise<{ ran: boolean; deleted: Record<string, number> }> {
-    const meta = await this.db
+    const db = await this.ensureSchema();
+    const meta = await db
       .prepare("SELECT value_json FROM app_config WHERE key = ?")
       .bind(LAST_CLEANUP_KEY)
       .first<{ value_json: string }>();
@@ -420,22 +471,22 @@ export class D1Repository {
     const messagesCutoff = nowMs - 24 * 60 * 60_000;
     const recallsCutoff = nowMs - 7 * 24 * 60 * 60_000;
 
-    const [evRes, rateRes, msgRes, recRes] = await this.db.batch([
-      this.db
+    const [evRes, rateRes, msgRes, recRes] = await db.batch([
+      db
         .prepare("DELETE FROM processed_events WHERE created_at < ?")
         .bind(eventsCutoff),
-      this.db
+      db
         .prepare("DELETE FROM rate_limit_buckets WHERE minute_bucket < ?")
         .bind(rateCutoffBucket),
-      this.db
+      db
         .prepare("DELETE FROM group_messages WHERE created_at < ?")
         .bind(messagesCutoff),
-      this.db
+      db
         .prepare(
           "DELETE FROM pending_recalls WHERE status != 'pending' AND created_at < ?"
         )
         .bind(recallsCutoff),
-      this.db
+      db
         .prepare(
           "INSERT INTO app_config (key, value_json, updated_at) VALUES (?, ?, ?) " +
             "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at"

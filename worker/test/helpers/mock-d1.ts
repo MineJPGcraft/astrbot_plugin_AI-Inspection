@@ -68,14 +68,16 @@ class MockD1PreparedStatement {
   }
 }
 
-export function createMockD1(): D1Database {
+export function createMockD1(options: { skipMigration?: boolean } = {}): D1Database {
   const sqlite = new DatabaseSync(":memory:");
-  const migrationPath = path.resolve(
-    __dirname,
-    "../../migrations/0001_init.sql"
-  );
-  const sql = fs.readFileSync(migrationPath, "utf8");
-  sqlite.exec(sql);
+  if (!options.skipMigration) {
+    const migrationPath = path.resolve(
+      __dirname,
+      "../../migrations/0001_init.sql"
+    );
+    const sql = fs.readFileSync(migrationPath, "utf8");
+    sqlite.exec(sql);
+  }
 
   const db = {
     prepare(query: string) {

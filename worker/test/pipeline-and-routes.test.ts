@@ -411,4 +411,36 @@ describe("Standalone Worker End-to-End Integration", () => {
     expect(rawInDb.enabled).toBe(false);
     expect(rawInDb.llm.primary.api_key).toBe("sk-real-secret-999");
   });
+
+  it("auto-initializes tables on an unmigrated D1 database and returns clear JSON error if DB binding is missing", async () => {
+    const emptyDb = createMockD1({ skipMigration: true });
+    const app = createApp();
+    const env: Env = {
+      DB: emptyDb,
+      ADMIN_PASSWORD: "pw",
+    };
+
+    const headers = { Authorization: "Bearer pw" };
+    const [dash, cfg, logs, recalls] = await Promise.all([
+      app.fetch(new Request("https://bot.example.com/api/dashboard", { headers }), env),
+      app.fetch(new Request("https://bot.example.com/api/config", { headers }), env),
+      app.fetch(new Request("https://bot.example.com/api/logs?page=1", { headers }), env),
+      app.fetch(new Request("https://bot.example.com/api/recalls", { headers }), env),
+    ]);
+
+    expect(dash.status).toBe(200);
+    expect(cfg.status).toBe(200);
+    expect(logs.status).toBe(200);
+    expect(recalls.status).toBe(200);
+
+    // Missing env.DB binding should return clear diagnostic JSON 500
+    const noDbEnv = { ADMIN_PASSWORD: "pw" } as unknown as Env;
+    const noDbResp = await app.fetch(
+      new Request("https://bot.example.com/api/dashboard", { headers }),
+      noDbEnv
+    );
+    expect(noDbResp.status).toBe(500);
+    const noDbBody = (await noDbResp.json()) as { error: string };
+    expect(noDbBody.error).toContain("env.DB");
+  });
 });
