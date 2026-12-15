@@ -624,9 +624,37 @@ class AIInspectionPlugin(Star):
                 )
             )
 
+            group_name = ""
+            try:
+                group_name = await self.qq_client.resolve_group_name(
+                    config=self.config,
+                    event=event,
+                    platform=platform,
+                    group_openid=group_openid,
+                )
+            except Exception as exc:
+                if self._is_debug():
+                    logger.debug(f"[AI-Inspection] 获取来源群名称失败: {exc}")
+
+            if not group_name and hasattr(event, "get_group"):
+                try:
+                    grp = await event.get_group()
+                    if grp is not None:
+                        group_name = str(
+                            getattr(grp, "group_name", "") or getattr(grp, "name", "") or ""
+                        ).strip()
+                except Exception:
+                    pass
+
+            group_display = (
+                f"{group_name} ({group_openid})"
+                if group_name and group_name != group_openid
+                else group_openid
+            )
+
             audit_report = (
                 "🛡️ AI 群消息审计通知\n"
-                f"群 ID: {group_openid}\n"
+                f"来源群: {group_display}\n"
                 f"发送者: {sender_name} ({member_openid})\n"
                 f"违规分类: {decision.category_name} ({decision.category_key})\n"
                 f"判定置信度: {decision.confidence:.2f} (来源: {decision.source})\n"

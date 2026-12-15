@@ -41,6 +41,35 @@ def extract_group_openid(event: AstrMessageEvent) -> str:
     return str(gid or "").strip()
 
 
+def extract_group_name(event: AstrMessageEvent | None) -> str:
+    """Extract group name from AstrMessageEvent metadata if present."""
+    if event is None:
+        return ""
+    msg_obj = getattr(event, "message_obj", None)
+    group_obj = getattr(msg_obj, "group", None)
+    for container in (group_obj, msg_obj):
+        name = _get_attr_or_key(container, "group_name", "name")
+        if name:
+            return str(name).strip()
+
+    raw = getattr(msg_obj, "raw_message", None)
+    if raw is not None:
+        for attr in ("raw_data", "_raw", "data"):
+            inner = getattr(raw, attr, None)
+            if inner is not None:
+                name = _get_attr_or_key(inner, "group_name")
+                if name:
+                    return str(name).strip()
+                d_inner = _get_attr_or_key(inner, "d")
+                name = _get_attr_or_key(d_inner, "group_name")
+                if name:
+                    return str(name).strip()
+        name = _get_attr_or_key(raw, "group_name")
+        if name:
+            return str(name).strip()
+    return ""
+
+
 def extract_member_openid(event: AstrMessageEvent) -> str:
     """Extract QQ Official member_openid from an AstrMessageEvent."""
     uid = event.get_sender_id()
@@ -140,6 +169,7 @@ class QQOfficialClient:
         self._session: aiohttp.ClientSession | None = None
         self._token_cache: dict[str, tuple[str, float]] = {}
         self._token_lock = asyncio.Lock()
+        self._group_name_cache: dict[str, tuple[str, float]] = {}
 
     async def _ensure_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -294,6 +324,7 @@ class QQOfficialClient:
         method: str,
         path: str,
         json_body: dict[str, Any] | None = None,
+        include_union_appid: bool = False,
     ) -> tuple[bool, Any, str]:
         """Execute a direct HTTP request against QQ Bot OpenAPI."""
         appid, secret = self.resolve_credentials(config, event=event, platform=platform)
@@ -321,6 +352,8 @@ class QQOfficialClient:
                 "Authorization": f"QQBot {token}",
                 "Content-Type": "application/json",
             }
+            if include_union_appid:
+                headers["X-Union-Appid"] = appid
             try:
                 async with session.request(
                     method, url, headers=headers, json=json_body
@@ -352,6 +385,7 @@ class QQOfficialClient:
         path_template: str,
         path_params: dict[str, str],
         json_body: dict[str, Any] | None = None,
+        include_union_appid: bool = False,
     ) -> tuple[bool, Any, str]:
         """Perform a QQ Bot OpenAPI request, preferring direct credentials if sandbox/custom."""
         api_cfg = config.get("qq_official_api", {}) or {}
@@ -380,7 +414,13 @@ class QQOfficialClient:
                     return False, None, err
 
         ok, data, err = await self._direct_http_request(
-            config, event, platform, method, concrete_path, json_body
+            config,
+            event,
+            platform,
+            method,
+            concrete_path,
+            json_body,
+            include_union_appid=include_union_appid,
         )
         if debug_log:
             if ok:
@@ -514,3 +554,72 @@ class QQOfficialClient:
         if ok and isinstance(data, dict):
             sent_id = str(data.get("id") or data.get("msg_id") or "")
         return ok, sent_id, err
+
+    async def get_group_info(
+        self,
+        config: dict[str, Any],
+        event: AstrMessageEvent | None,
+        platform: Any,
+        group_openid: str,
+    ) -> tuple[bool, str, str]:
+        """Fetch group basic info via GET /v2/groups/{group_openid}/info -> (ok, group_name, error)."""
+        if not group_openid:
+            return False, "", "缺少 group_openid"
+        ok, data, err = await self._request(
+            config=config,
+            event=event,
+            platform=platform,
+            method="GET",
+            path_template="/v2/groups/{group_openid}/info",
+            path_params={"group_openid": group_openid},
+            include_union_appid=True,
+        )
+        if not ok:
+            return False, "", err
+        group_name = ""
+        if isinstance(data, dict):
+            nested = data.get("group_info") or data.get("info")
+            if isinstance(nested, dict):
+                group_name = str(
+                    nested.get("group_name") or nested.get("name") or ""
+                ).strip()
+            if not group_name:
+                group_name = str(
+                    data.get("group_name") or data.get("name") or ""
+                ).strip()
+        return True, group_name, ""
+
+    async def resolve_group_name(
+        self,
+        config: dict[str, Any],
+        event: AstrMessageEvent | None,
+        platform: Any,
+        group_openid: str,
+    ) -> str:
+        """Resolve group name from event payload, in-memory cache, or QQ Official /info API."""
+        if not group_openid:
+            return ""
+
+        now = time.monotonic()
+        direct_name = extract_group_name(event)
+        if direct_name and direct_name != group_openid:
+            self._group_name_cache[group_openid] = (direct_name, now + 6 * 3600)
+            return direct_name
+
+        cached = self._group_name_cache.get(group_openid)
+        if cached and cached[1] > now:
+            return cached[0]
+
+        ok, fetched_name, _ = await self.get_group_info(
+            config=config,
+            event=event,
+            platform=platform,
+            group_openid=group_openid,
+        )
+        if ok and fetched_name and fetched_name != group_openid:
+            self._group_name_cache[group_openid] = (fetched_name, now + 6 * 3600)
+            return fetched_name
+
+        # Cooldown 10 minutes on failure/empty to avoid hitting the 30 QPM limit
+        self._group_name_cache[group_openid] = ("", now + 600)
+        return ""

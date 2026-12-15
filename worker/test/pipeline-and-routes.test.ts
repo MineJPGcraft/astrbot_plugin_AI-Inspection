@@ -246,12 +246,17 @@ describe("Standalone Worker End-to-End Integration", () => {
     expect(
       h.requests.some((r) => r.url.includes("/restrict_chat_setting"))
     ).toBe(false);
+    const adminGroupNotify = h.requests.find((r) =>
+      r.url.includes("/groups/ADMIN_GROUP_1/messages")
+    );
+    const adminUserNotify = h.requests.find((r) =>
+      r.url.includes("/users/ADMIN_USER_1/messages")
+    );
+    expect(adminGroupNotify).toBeDefined();
+    expect(adminUserNotify).toBeDefined();
     expect(
-      h.requests.some((r) => r.url.includes("/groups/ADMIN_GROUP_1/messages"))
-    ).toBe(true);
-    expect(
-      h.requests.some((r) => r.url.includes("/users/ADMIN_USER_1/messages"))
-    ).toBe(true);
+      String((adminUserNotify?.body as { content?: string })?.content ?? "")
+    ).toContain("来源群: QQ群-GROUP_A (GROUP_A)");
 
     // Pending recall queued in D1
     expect(await h.repo.countPendingRecalls()).toBe(1);
@@ -750,5 +755,195 @@ describe("Standalone Worker End-to-End Integration", () => {
     expect(syncData.ok).toBe(true);
     expect(syncData.synced_groups).toBe(1);
     expect(syncData.failed_groups).toBe(0);
+  });
+
+  it("supports manual time-based and full purge for violation logs, pending recalls, and QQ entities", async () => {
+    const tOld = Date.parse("2026-12-01T10:00:00+08:00");
+    const tCutoff = Date.parse("2026-12-10T00:00:00+08:00");
+    const tNew = Date.parse("2026-12-15T10:00:00+08:00");
+    const h = createTestHarness(tOld);
+    const headers = {
+      Authorization: "Bearer super_admin_password",
+      "Content-Type": "application/json",
+    };
+
+    // Seed old & new violation logs + runtime stats
+    await h.repo.bumpStat("total_checked", 5);
+    await h.repo.insertViolationLog({
+      group_openid: "G_OLD",
+      member_openid: "M_OLD",
+      sender_name: "旧用户",
+      member_role: "member",
+      message_id: "MSG_OLD",
+      message_preview: "old",
+      image_count: 0,
+      category_key: "spam_ad",
+      category_name: "广告",
+      confidence: 0.9,
+      reason: "old",
+      source: "llm",
+      final_action: "recall_only",
+      mute_minutes: 0,
+      recalled: true,
+      recall_error: "",
+      muted: false,
+      mute_error: "",
+      escalated: false,
+      violation_count: 1,
+      is_privileged: false,
+      punishment_skipped_reason: "",
+      created_at: tOld,
+    });
+    await h.repo.insertViolationLog({
+      group_openid: "G_NEW",
+      member_openid: "M_NEW",
+      sender_name: "新用户",
+      member_role: "member",
+      message_id: "MSG_NEW",
+      message_preview: "new",
+      image_count: 0,
+      category_key: "spam_ad",
+      category_name: "广告",
+      confidence: 0.9,
+      reason: "new",
+      source: "llm",
+      final_action: "recall_only",
+      mute_minutes: 0,
+      recalled: true,
+      recall_error: "",
+      muted: false,
+      mute_error: "",
+      escalated: false,
+      violation_count: 1,
+      is_privileged: false,
+      punishment_skipped_reason: "",
+      created_at: tNew,
+    });
+
+    // Reject purge without all=true or valid before_ms
+    const badPurge = await h.app.fetch(
+      new Request("https://bot.example.com/api/logs/purge", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({}),
+      }),
+      h.env
+    );
+    expect(badPurge.status).toBe(400);
+
+    // Purge logs before tCutoff -> deletes old, keeps new
+    const purgeOldLogs = await h.app.fetch(
+      new Request("https://bot.example.com/api/logs/purge", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ before_ms: tCutoff }),
+      }),
+      h.env
+    );
+    expect(purgeOldLogs.status).toBe(200);
+    expect(((await purgeOldLogs.json()) as { deleted: number }).deleted).toBe(1);
+    expect((await h.repo.listViolationLogs()).total).toBe(1);
+
+    // Purge all logs with reset_stats=true
+    const purgeAllLogs = await h.app.fetch(
+      new Request("https://bot.example.com/api/logs/purge", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ all: true, reset_stats: true }),
+      }),
+      h.env
+    );
+    expect(purgeAllLogs.status).toBe(200);
+    expect((await h.repo.listViolationLogs()).total).toBe(0);
+    expect((await h.repo.getStats()).total_checked).toBe(0);
+
+    // Seed recalls: 1 old done, 1 old pending, 1 new pending
+    await h.repo.enqueuePendingRecall("G_OLD", "R_OLD_DONE", 30, tOld);
+    await h.repo.enqueuePendingRecall("G_OLD", "R_OLD_PENDING", 30, tOld);
+    await h.repo.enqueuePendingRecall("G_NEW", "R_NEW_PENDING", 30, tNew);
+    const recallsInit = await h.repo.listPendingRecalls(10);
+    const oldDoneRow = recallsInit.find((r) => r.message_id === "R_OLD_DONE")!;
+    await h.repo.updatePendingRecallStatus(oldDoneRow.id, "done", 1, "");
+
+    // Purge recalls before tCutoff with only_finished=true -> deletes only R_OLD_DONE
+    const purgeFinishedRecalls = await h.app.fetch(
+      new Request("https://bot.example.com/api/recalls/purge", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ before_ms: tCutoff, only_finished: true }),
+      }),
+      h.env
+    );
+    expect(purgeFinishedRecalls.status).toBe(200);
+    expect(
+      ((await purgeFinishedRecalls.json()) as { deleted: number }).deleted
+    ).toBe(1);
+    expect((await h.repo.listPendingRecalls(10)).length).toBe(2);
+
+    // Purge all recalls including pending
+    const purgeAllRecalls = await h.app.fetch(
+      new Request("https://bot.example.com/api/recalls/purge", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ all: true, only_finished: false }),
+      }),
+      h.env
+    );
+    expect(purgeAllRecalls.status).toBe(200);
+    expect((await h.repo.listPendingRecalls(10)).length).toBe(0);
+
+    // Seed entities: old unaliased group/member, old aliased group, new group/member
+    await h.repo.recordGroupInteraction({
+      groupOpenid: "G_OLD_UNALIASED",
+      memberOpenid: "M_OLD_1",
+      memberName: "旧成员",
+      memberRole: "member",
+      nowMs: tOld,
+    });
+    await h.repo.recordGroupInteraction({
+      groupOpenid: "G_OLD_ALIASED",
+      memberOpenid: "M_NEW_1",
+      memberName: "活跃成员",
+      memberRole: "admin",
+      nowMs: tNew,
+    });
+    await h.repo.updateEntityAlias("group", "G_OLD_ALIASED", "核心群", tOld);
+    // Force G_OLD_ALIASED last_seen_at to tOld to test keep_aliased protection
+    await h.env.DB.prepare(
+      "UPDATE qq_entities SET last_seen_at = ? WHERE entity_type = 'group' AND openid = 'G_OLD_ALIASED'"
+    )
+      .bind(tOld)
+      .run();
+
+    // Purge entities before tCutoff with keep_aliased=true -> keeps G_OLD_ALIASED & M_NEW_1, deletes G_OLD_UNALIASED & M_OLD_1
+    const purgeOldEntities = await h.app.fetch(
+      new Request("https://bot.example.com/api/entities/purge", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ before_ms: tCutoff, keep_aliased: true }),
+      }),
+      h.env
+    );
+    expect(purgeOldEntities.status).toBe(200);
+    expect(
+      ((await purgeOldEntities.json()) as { deleted: number }).deleted
+    ).toBe(2);
+    const remainingEntities = await h.repo.listEntities();
+    expect(remainingEntities.map((e) => e.openid).sort()).toEqual([
+      "G_OLD_ALIASED",
+      "M_NEW_1",
+    ]);
+
+    // Purge all entities including aliased -> table is completely empty
+    const purgeAllEntities = await h.app.fetch(
+      new Request("https://bot.example.com/api/entities/purge", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ all: true, keep_aliased: false }),
+      }),
+      h.env
+    );
+    expect(purgeAllEntities.status).toBe(200);
+    expect((await h.repo.listEntities()).length).toBe(0);
   });
 });

@@ -595,7 +595,14 @@ export function OpenIdMultiSelect({
   const [search, setSearch] = useState("");
   const [groupFilter, setGroupFilter] = useState("");
   const [rawMode, setRawMode] = useState(false);
+  const [rawDraft, setRawDraft] = useState(() => (values ?? []).join("\n"));
   const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!rawMode) {
+      setRawDraft((values ?? []).join("\n"));
+    }
+  }, [values, rawMode]);
 
   useEffect(() => {
     if (!open) return;
@@ -679,15 +686,25 @@ export function OpenIdMultiSelect({
         </div>
         <textarea
           className="textarea"
-          value={(values ?? []).join("\n")}
-          onChange={(e) =>
+          value={rawDraft}
+          onChange={(e) => {
+            const raw = e.target.value;
+            setRawDraft(raw);
             onChange(
-              e.target.value
+              raw
                 .split(/\r?\n/)
                 .map((s) => s.trim())
                 .filter(Boolean)
-            )
-          }
+            );
+          }}
+          onBlur={() => {
+            const parsed = rawDraft
+              .split(/\r?\n/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+            setRawDraft(parsed.join("\n"));
+            onChange(parsed);
+          }}
           placeholder="每行粘贴一个 OpenID"
         />
       </div>

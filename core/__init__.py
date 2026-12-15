@@ -11,6 +11,7 @@ from .models import (
 from .moderator import MessageModerator
 from .qq_official_api import (
     QQOfficialClient,
+    extract_group_name,
     extract_group_openid,
     extract_member_openid,
     extract_member_role,
@@ -40,6 +41,7 @@ __all__ = [
     "build_active_categories",
     "build_keyword_rule",
     "evaluate_schedule",
+    "extract_group_name",
     "extract_group_openid",
     "extract_member_openid",
     "extract_member_role",

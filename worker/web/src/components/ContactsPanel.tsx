@@ -25,6 +25,7 @@ import {
   MemberRoleBadges,
   ROLE_LABELS,
 } from "./OpenIdPicker";
+import { PurgeModal } from "./PurgeModal";
 
 export function ContactsPanel({
   entities,
@@ -41,6 +42,10 @@ export function ContactsPanel({
   const [draftAlias, setDraftAlias] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [syncingAll, setSyncingAll] = useState(false);
+  const [purgeOpen, setPurgeOpen] = useState(false);
+  const [purging, setPurging] = useState(false);
+  const [purgeType, setPurgeType] = useState<QQEntityType | "">("");
+  const [keepAliased, setKeepAliased] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{
     type: "ok" | "err";
@@ -171,6 +176,33 @@ export function ContactsPanel({
     }
   };
 
+  const handlePurge = async (range: { all: boolean; before_ms?: number }) => {
+    setPurging(true);
+    setNotice(null);
+    try {
+      const res = await api.purgeEntities({
+        all: range.all,
+        before_ms: range.before_ms,
+        entity_type: purgeType,
+        keep_aliased: keepAliased,
+      });
+      setPurgeOpen(false);
+      await onRefresh();
+      setNotice({
+        type: "ok",
+        text: `已清理 ${res.deleted} 条通讯录记录${res.deleted_memberships > 0 ? `（含 ${res.deleted_memberships} 条关联群成员身份）` : ""}。`,
+      });
+    } catch (e) {
+      setNotice({
+        type: "err",
+        text: e instanceof Error ? e.message : "清理通讯录失败",
+      });
+      setPurgeOpen(false);
+    } finally {
+      setPurging(false);
+    }
+  };
+
   const copyId = async (openid: string) => {
     try {
       await navigator.clipboard.writeText(openid);
@@ -202,6 +234,17 @@ export function ContactsPanel({
           >
             <CloudDownload size={13} />
             {syncingAll ? "同步群名中..." : "同步 QQ 群名"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-danger btn-sm"
+            onClick={() => {
+              setPurgeType(typeFilter);
+              setPurgeOpen(true);
+            }}
+            disabled={loading || entities.length === 0}
+          >
+            <Trash2 size={13} /> 批量清理
           </button>
           <button
             type="button"
@@ -439,6 +482,46 @@ export function ContactsPanel({
           </tbody>
         </table>
       </div>
+
+      <PurgeModal
+        open={purgeOpen}
+        title="批量清理 QQ 通讯录"
+        description="按最近活跃时间批量清理 D1 中持久化的群、群成员及私聊用户记录（清理后不会自动回填复活）。"
+        timeFieldLabel="最近活跃时间"
+        busy={purging}
+        onClose={() => setPurgeOpen(false)}
+        onConfirm={handlePurge}
+      >
+        <div className="field">
+          <label>清理对象类型</label>
+          <select
+            className="select"
+            value={purgeType}
+            disabled={purging}
+            onChange={(e) => setPurgeType(e.target.value as QQEntityType | "")}
+          >
+            <option value="">全部类型（QQ 群 + 群成员 + 私聊用户）</option>
+            <option value="group">仅 QQ 群</option>
+            <option value="group_member">仅群成员</option>
+            <option value="c2c_user">仅私聊用户</option>
+          </select>
+        </div>
+
+        <label className="check-row">
+          <input
+            type="checkbox"
+            checked={keepAliased}
+            disabled={purging}
+            onChange={(e) => setKeepAliased(e.target.checked)}
+          />
+          <div>
+            <div style={{ fontWeight: 600 }}>保留已手动设置备注名的记录</div>
+            <div className="hint" style={{ marginTop: 2 }}>
+              保护已配置备注的核心群和管理员，仅清理未备注的历史记录（全部清空测试数据时可取消勾选）。
+            </div>
+          </div>
+        </label>
+      </PurgeModal>
     </div>
   );
 }

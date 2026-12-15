@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Play, RefreshCw } from "lucide-react";
+import { Play, RefreshCw, Trash2 } from "lucide-react";
 import {
   api,
   formatTime,
@@ -8,6 +8,7 @@ import {
   type QQEntityRow,
 } from "../api";
 import { findEntityByOpenid } from "./OpenIdPicker";
+import { PurgeModal } from "./PurgeModal";
 
 export function RecallsView({ entities }: { entities: QQEntityRow[] }) {
   const [items, setItems] = useState<PendingRecallRow[]>([]);
@@ -15,6 +16,9 @@ export function RecallsView({ entities }: { entities: QQEntityRow[] }) {
   const [running, setRunning] = useState(false);
   const [notice, setNotice] = useState("");
   const [err, setErr] = useState("");
+  const [purgeOpen, setPurgeOpen] = useState(false);
+  const [purging, setPurging] = useState(false);
+  const [onlyFinished, setOnlyFinished] = useState(true);
 
   const load = async () => {
     setLoading(true);
@@ -59,6 +63,27 @@ export function RecallsView({ entities }: { entities: QQEntityRow[] }) {
     return <span className="badge badge-danger">失败</span>;
   };
 
+  const handlePurge = async (range: { all: boolean; before_ms?: number }) => {
+    setPurging(true);
+    setNotice("");
+    setErr("");
+    try {
+      const res = await api.purgeRecalls({
+        all: range.all,
+        before_ms: range.before_ms,
+        only_finished: onlyFinished,
+      });
+      setPurgeOpen(false);
+      setNotice(`已清理 ${res.deleted} 条延时撤回队列记录。`);
+      await load();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "清理队列失败");
+      setPurgeOpen(false);
+    } finally {
+      setPurging(false);
+    }
+  };
+
   return (
     <div>
       <div className="page-header">
@@ -70,6 +95,13 @@ export function RecallsView({ entities }: { entities: QQEntityRow[] }) {
           </div>
         </div>
         <div className="row">
+          <button
+            className="btn btn-danger"
+            onClick={() => setPurgeOpen(true)}
+            disabled={loading || running}
+          >
+            <Trash2 size={14} /> 清理队列
+          </button>
           <button className="btn" onClick={load} disabled={loading}>
             <RefreshCw size={14} /> 刷新
           </button>
@@ -144,6 +176,31 @@ export function RecallsView({ entities }: { entities: QQEntityRow[] }) {
           </table>
         </div>
       </div>
+
+      <PurgeModal
+        open={purgeOpen}
+        title="清理延时撤回队列"
+        description="清理 D1 中的延时撤回任务记录（已撤回、已过期、失败或等待中的任务）。"
+        timeFieldLabel="入队时间"
+        busy={purging}
+        onClose={() => setPurgeOpen(false)}
+        onConfirm={handlePurge}
+      >
+        <label className="check-row">
+          <input
+            type="checkbox"
+            checked={onlyFinished}
+            disabled={purging}
+            onChange={(e) => setOnlyFinished(e.target.checked)}
+          />
+          <div>
+            <div style={{ fontWeight: 600 }}>仅清理已结束记录（保留等待触发任务）</div>
+            <div className="hint" style={{ marginTop: 2 }}>
+              取消勾选时，尚未到达撤回时间的 <code>pending</code> 任务也会一并移除。
+            </div>
+          </div>
+        </label>
+      </PurgeModal>
     </div>
   );
 }

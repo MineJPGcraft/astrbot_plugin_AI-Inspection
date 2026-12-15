@@ -14,6 +14,7 @@ import type {
 
 const MAIN_CONFIG_KEY = "main_config";
 const LAST_CLEANUP_KEY = "last_cleanup_at";
+const ENTITIES_BACKFILL_KEY = "entities_backfilled_v2";
 const initializedDbs = new WeakMap<D1Database, Promise<void>>();
 const backfilledDbs = new WeakSet<D1Database>();
 
@@ -353,6 +354,41 @@ export class D1Repository {
     };
   }
 
+  async purgeViolationLogs(options: {
+    all?: boolean;
+    beforeMs?: number;
+    resetStats?: boolean;
+  }): Promise<{ deleted: number; statsReset: boolean }> {
+    const db = await this.ensureSchema();
+    const stmts: D1PreparedStatement[] = [];
+
+    if (options.all) {
+      stmts.push(db.prepare("DELETE FROM violation_logs"));
+    } else if (
+      typeof options.beforeMs === "number" &&
+      Number.isFinite(options.beforeMs) &&
+      options.beforeMs > 0
+    ) {
+      stmts.push(
+        db
+          .prepare("DELETE FROM violation_logs WHERE created_at < ?")
+          .bind(Math.trunc(options.beforeMs))
+      );
+    } else {
+      throw new Error("必须指定清理全部 (all=true) 或有效的截止时间 (before_ms)");
+    }
+
+    if (options.resetStats) {
+      stmts.push(db.prepare("DELETE FROM runtime_stats"));
+    }
+
+    const [delRes] = await db.batch(stmts);
+    return {
+      deleted: delRes?.meta?.changes ?? 0,
+      statsReset: Boolean(options.resetStats),
+    };
+  }
+
   async enqueuePendingRecall(
     groupOpenid: string,
     messageId: string,
@@ -418,6 +454,40 @@ export class D1Repository {
       )
       .bind(status, attempts, lastError, id)
       .run();
+  }
+
+  async purgePendingRecalls(options: {
+    all?: boolean;
+    beforeMs?: number;
+    onlyFinished?: boolean;
+  }): Promise<{ deleted: number }> {
+    const db = await this.ensureSchema();
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+
+    if (!options.all) {
+      if (
+        typeof options.beforeMs === "number" &&
+        Number.isFinite(options.beforeMs) &&
+        options.beforeMs > 0
+      ) {
+        clauses.push("created_at < ?");
+        params.push(Math.trunc(options.beforeMs));
+      } else {
+        throw new Error(
+          "必须指定清理全部 (all=true) 或有效的截止时间 (before_ms)"
+        );
+      }
+    }
+
+    if (options.onlyFinished) {
+      clauses.push("status != 'pending'");
+    }
+
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const stmt = db.prepare(`DELETE FROM pending_recalls ${where}`);
+    const res = params.length > 0 ? await stmt.bind(...params).run() : await stmt.run();
+    return { deleted: res.meta?.changes ?? 0 };
   }
 
   async bumpStat(key: keyof RuntimeStats, delta = 1): Promise<void> {
@@ -771,7 +841,8 @@ export class D1Repository {
 
   /**
    * Idempotently backfill qq_entities from historical group_messages and violation_logs
-   * once per Worker isolate so existing deployments immediately populate dropdown options.
+   * once per D1 database (tracked persistently in app_config so manually purged
+   * contacts are never resurrected on isolate restarts).
    */
   async backfillEntitiesFromHistory(): Promise<void> {
     const db = await this.ensureSchema();
@@ -779,6 +850,15 @@ export class D1Repository {
     backfilledDbs.add(db);
 
     try {
+      const marker = await db
+        .prepare("SELECT value_json FROM app_config WHERE key = ?")
+        .bind(ENTITIES_BACKFILL_KEY)
+        .first<{ value_json: string }>();
+      if (marker?.value_json) {
+        return;
+      }
+
+      const nowMs = Date.now();
       await db.batch([
         db.prepare(
           `INSERT OR IGNORE INTO qq_entities (
@@ -913,6 +993,12 @@ export class D1Repository {
           FROM qq_entities
           WHERE entity_type = 'group_member' AND last_group_openid != ''`
         ),
+        db
+          .prepare(
+            "INSERT INTO app_config (key, value_json, updated_at) VALUES (?, ?, ?) " +
+              "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at"
+          )
+          .bind(ENTITIES_BACKFILL_KEY, "true", nowMs),
       ]);
     } catch (err) {
       backfilledDbs.delete(db);
@@ -1032,5 +1118,88 @@ export class D1Repository {
     }
     const [delRes] = await db.batch(stmts);
     return (delRes?.meta?.changes ?? 0) > 0;
+  }
+
+  async purgeEntities(options: {
+    all?: boolean;
+    beforeMs?: number;
+    entityType?: QQEntityType | "";
+    keepAliased?: boolean;
+    nowMs?: number;
+  }): Promise<{ deleted: number; deletedMemberships: number }> {
+    const db = await this.ensureSchema();
+    const nowMs = options.nowMs ?? Date.now();
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+
+    if (!options.all) {
+      if (
+        typeof options.beforeMs === "number" &&
+        Number.isFinite(options.beforeMs) &&
+        options.beforeMs > 0
+      ) {
+        clauses.push("last_seen_at < ?");
+        params.push(Math.trunc(options.beforeMs));
+      } else {
+        throw new Error(
+          "必须指定清理全部 (all=true) 或有效的截止时间 (before_ms)"
+        );
+      }
+    }
+
+    if (options.entityType) {
+      clauses.push("entity_type = ?");
+      params.push(options.entityType);
+    }
+
+    if (options.keepAliased) {
+      clauses.push("alias = ''");
+    }
+
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const delEntitiesStmt = db.prepare(`DELETE FROM qq_entities ${where}`);
+    const boundDelEntities =
+      params.length > 0 ? delEntitiesStmt.bind(...params) : delEntitiesStmt;
+
+    // Clean up orphaned memberships and mark backfill completed so purged records never return
+    const stmts: D1PreparedStatement[] = [
+      boundDelEntities,
+      db.prepare(
+        "DELETE FROM qq_group_memberships " +
+          "WHERE member_openid NOT IN (SELECT openid FROM qq_entities WHERE entity_type = 'group_member') " +
+          "   OR group_openid NOT IN (SELECT openid FROM qq_entities WHERE entity_type = 'group')"
+      ),
+      db
+        .prepare(
+          "INSERT INTO app_config (key, value_json, updated_at) VALUES (?, ?, ?) " +
+            "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at"
+        )
+        .bind(ENTITIES_BACKFILL_KEY, "true", nowMs),
+    ];
+
+    // If purging by cutoff time for group_member or all types, also prune stale membership links
+    if (
+      !options.all &&
+      typeof options.beforeMs === "number" &&
+      options.beforeMs > 0 &&
+      (!options.entityType || options.entityType === "group_member") &&
+      !options.keepAliased
+    ) {
+      stmts.splice(
+        1,
+        0,
+        db
+          .prepare("DELETE FROM qq_group_memberships WHERE last_seen_at < ?")
+          .bind(Math.trunc(options.beforeMs))
+      );
+    }
+
+    const results = await db.batch(stmts);
+    backfilledDbs.add(db);
+    const deleted = results[0]?.meta?.changes ?? 0;
+    const deletedMemberships = results
+      .slice(1, -1)
+      .reduce((sum, r) => sum + (r?.meta?.changes ?? 0), 0);
+    return { deleted, deletedMemberships };
   }
 }

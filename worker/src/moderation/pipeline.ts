@@ -757,9 +757,21 @@ async function sendNotifications(params: {
           ? `未执行/失败: ${execRes.mute_error}`
           : "未启用";
 
+    let groupDisplay = groupOpenid;
+    try {
+      const groupEntity = await repo.getEntity("group", groupOpenid);
+      const groupName =
+        groupEntity?.alias?.trim() || groupEntity?.name?.trim() || "";
+      if (groupName) {
+        groupDisplay = `${groupName} (${groupOpenid})`;
+      }
+    } catch {
+      // fallback to raw group_openid
+    }
+
     const report =
       "🛡️ AI 群消息审计通知\n" +
-      `群 ID: ${groupOpenid}\n` +
+      `来源群: ${groupDisplay}\n` +
       `发送者: ${senderName} (${memberOpenid})\n` +
       `违规分类: ${decision.category_name} (${decision.category_key})\n` +
       `判定置信度: ${decision.confidence.toFixed(2)} (来源: ${decision.source})\n` +

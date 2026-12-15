@@ -336,6 +336,41 @@ export const api = {
       method: "POST",
       body: JSON.stringify(group_openid ? { group_openid } : {}),
     }),
+  purgeLogs: (body: {
+    all?: boolean;
+    before_ms?: number;
+    reset_stats?: boolean;
+  }) =>
+    requestJson<{ ok: boolean; deleted: number; stats_reset: boolean }>(
+      "/api/logs/purge",
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      }
+    ),
+  purgeRecalls: (body: {
+    all?: boolean;
+    before_ms?: number;
+    only_finished?: boolean;
+  }) =>
+    requestJson<{ ok: boolean; deleted: number }>("/api/recalls/purge", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  purgeEntities: (body: {
+    all?: boolean;
+    before_ms?: number;
+    entity_type?: QQEntityType | "";
+    keep_aliased?: boolean;
+  }) =>
+    requestJson<{
+      ok: boolean;
+      deleted: number;
+      deleted_memberships: number;
+    }>("/api/entities/purge", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 };
 
 export function getEntityDisplayName(entity?: QQEntityRow | null): string {

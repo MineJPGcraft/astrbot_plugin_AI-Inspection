@@ -56,6 +56,60 @@ function listToLines(list: string[]): string {
   return (list ?? []).join("\n");
 }
 
+function sameStringList(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * Controlled multi-line list editor that preserves raw newlines and spaces while typing,
+ * only normalizing into trimmed non-empty entries on state sync / blur.
+ */
+function LineListTextarea({
+  values,
+  onChange,
+  placeholder,
+}: {
+  values: string[];
+  onChange: (next: string[]) => void;
+  placeholder?: string;
+}) {
+  const [draft, setDraft] = useState(() => listToLines(values));
+
+  useEffect(() => {
+    const normalizedDraft = linesToList(draft);
+    if (!sameStringList(normalizedDraft, values ?? [])) {
+      setDraft(listToLines(values));
+    }
+  }, [values]);
+
+  return (
+    <textarea
+      className="textarea"
+      value={draft}
+      placeholder={placeholder}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const parsed = linesToList(raw);
+        if (!sameStringList(parsed, values ?? [])) {
+          onChange(parsed);
+        }
+      }}
+      onBlur={() => {
+        const parsed = linesToList(draft);
+        setDraft(listToLines(parsed));
+        if (!sameStringList(parsed, values ?? [])) {
+          onChange(parsed);
+        }
+      }}
+    />
+  );
+}
+
 function ToggleRow({
   checked,
   onChange,
@@ -308,14 +362,10 @@ export function ConfigView({
               <label>
                 允许 AI 审核的时间段（每行一条，支持跨午夜如 22:00-08:00）
               </label>
-              <textarea
-                className="textarea"
-                value={listToLines(config.schedule.active_ranges)}
-                onChange={(e) =>
-                  update(
-                    (d) =>
-                      (d.schedule.active_ranges = linesToList(e.target.value))
-                  )
+              <LineListTextarea
+                values={config.schedule.active_ranges}
+                onChange={(next) =>
+                  update((d) => (d.schedule.active_ranges = next))
                 }
                 placeholder={"22:00-08:00\n12:00-14:00"}
               />
@@ -1165,36 +1215,26 @@ export function ConfigView({
             <div className="grid-2" style={{ marginBottom: 14 }}>
               <div className="field">
                 <label>本地直拦敏感词（每行一条，支持普通词或 re:正则）</label>
-                <textarea
-                  className="textarea"
-                  value={listToLines(
-                    config.whitelist_and_filter.keyword_blocklist
-                  )}
-                  onChange={(e) =>
+                <LineListTextarea
+                  values={config.whitelist_and_filter.keyword_blocklist}
+                  onChange={(next) =>
                     update(
-                      (d) =>
-                        (d.whitelist_and_filter.keyword_blocklist = linesToList(
-                          e.target.value
-                        ))
+                      (d) => (d.whitelist_and_filter.keyword_blocklist = next)
                     )
                   }
+                  placeholder={"每行一条敏感词或正则，例如：\n加V领福利\nre:代刷|低价充值"}
                 />
               </div>
               <div className="field">
                 <label>本地直放安全词（纯文本整条精确匹配，每行一条）</label>
-                <textarea
-                  className="textarea"
-                  value={listToLines(
-                    config.whitelist_and_filter.keyword_allowlist
-                  )}
-                  onChange={(e) =>
+                <LineListTextarea
+                  values={config.whitelist_and_filter.keyword_allowlist}
+                  onChange={(next) =>
                     update(
-                      (d) =>
-                        (d.whitelist_and_filter.keyword_allowlist = linesToList(
-                          e.target.value
-                        ))
+                      (d) => (d.whitelist_and_filter.keyword_allowlist = next)
                     )
                   }
+                  placeholder={"每行一条安全词，例如：\n早安\n收到"}
                 />
               </div>
             </div>

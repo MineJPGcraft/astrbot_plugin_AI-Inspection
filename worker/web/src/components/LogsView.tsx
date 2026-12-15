@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { RefreshCw, Search } from "lucide-react";
+import { RefreshCw, Search, Trash2 } from "lucide-react";
 import {
   api,
   formatTime,
@@ -8,6 +8,7 @@ import {
   type ViolationLogRow,
 } from "../api";
 import { findEntityByOpenid, OpenIdSingleSelect } from "./OpenIdPicker";
+import { PurgeModal } from "./PurgeModal";
 
 export function LogsView({ entities }: { entities: QQEntityRow[] }) {
   const [items, setItems] = useState<ViolationLogRow[]>([]);
@@ -18,6 +19,10 @@ export function LogsView({ entities }: { entities: QQEntityRow[] }) {
   const [source, setSource] = useState("");
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
+  const [notice, setNotice] = useState("");
+  const [purgeOpen, setPurgeOpen] = useState(false);
+  const [purging, setPurging] = useState(false);
+  const [resetStats, setResetStats] = useState(false);
 
   const pageSize = 20;
 
@@ -47,6 +52,30 @@ export function LogsView({ entities }: { entities: QQEntityRow[] }) {
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
+  const handlePurge = async (range: { all: boolean; before_ms?: number }) => {
+    setPurging(true);
+    setErr("");
+    setNotice("");
+    try {
+      const res = await api.purgeLogs({
+        all: range.all,
+        before_ms: range.before_ms,
+        reset_stats: resetStats,
+      });
+      setPurgeOpen(false);
+      setNotice(
+        `已清理 ${res.deleted} 条审计日志${res.stats_reset ? "，并已重置概览统计计数" : ""}。`
+      );
+      setPage(1);
+      await load(1);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "清理日志失败");
+      setPurgeOpen(false);
+    } finally {
+      setPurging(false);
+    }
+  };
+
   return (
     <div>
       <div className="page-header">
@@ -54,9 +83,21 @@ export function LogsView({ entities }: { entities: QQEntityRow[] }) {
           <h1>审计日志</h1>
           <div className="page-sub">持久化存储在 D1 的全部违规拦截记录（共 {total} 条）</div>
         </div>
-        <button className="btn" onClick={() => load(page)} disabled={loading}>
-          <RefreshCw size={14} /> 刷新
-        </button>
+        <div className="row" style={{ gap: 8 }}>
+          <button
+            className="btn btn-danger"
+            onClick={() => {
+              setResetStats(false);
+              setPurgeOpen(true);
+            }}
+            disabled={loading}
+          >
+            <Trash2 size={14} /> 清理日志
+          </button>
+          <button className="btn" onClick={() => load(page)} disabled={loading}>
+            <RefreshCw size={14} /> 刷新
+          </button>
+        </div>
       </div>
 
       <div className="card">
@@ -99,6 +140,7 @@ export function LogsView({ entities }: { entities: QQEntityRow[] }) {
         </div>
       </div>
 
+      {notice && <div className="alert alert-ok">{notice}</div>}
       {err && <div className="alert alert-err">{err}</div>}
 
       <div className="card">
@@ -248,6 +290,31 @@ export function LogsView({ entities }: { entities: QQEntityRow[] }) {
           </button>
         </div>
       </div>
+
+      <PurgeModal
+        open={purgeOpen}
+        title="清理审计日志"
+        description="按违规记录时间清理 D1 中的历史审计日志，方便维护或私有测试后重置。"
+        timeFieldLabel="违规发生时间"
+        busy={purging}
+        onClose={() => setPurgeOpen(false)}
+        onConfirm={handlePurge}
+      >
+        <label className="check-row">
+          <input
+            type="checkbox"
+            checked={resetStats}
+            disabled={purging}
+            onChange={(e) => setResetStats(e.target.checked)}
+          />
+          <div>
+            <div style={{ fontWeight: 600 }}>同时清零概览看板运行统计计数</div>
+            <div className="hint" style={{ marginTop: 2 }}>
+              勾选后会把累计 AI 审核、拦截违规、撤回、禁言与异常计数全部归零。
+            </div>
+          </div>
+        </label>
+      </PurgeModal>
     </div>
   );
 }

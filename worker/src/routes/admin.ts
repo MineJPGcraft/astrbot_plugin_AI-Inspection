@@ -29,6 +29,23 @@ const VALID_ENTITY_TYPES = new Set<QQEntityType>([
   "c2c_user",
 ]);
 
+function parsePurgeRange(body: {
+  all?: unknown;
+  before_ms?: unknown;
+}): { ok: true; all: boolean; beforeMs?: number } | { ok: false; error: string } {
+  if (body.all === true) {
+    return { ok: true, all: true };
+  }
+  const beforeMs = Number(body.before_ms);
+  if (Number.isFinite(beforeMs) && beforeMs > 0) {
+    return { ok: true, all: false, beforeMs: Math.trunc(beforeMs) };
+  }
+  return {
+    ok: false,
+    error: "请指定清理全部 (all: true) 或有效的截止时间戳 (before_ms)",
+  };
+}
+
 export interface AdminRouteDeps {
   fetchImpl?: typeof fetch;
   nowMs?: () => number;
@@ -173,10 +190,54 @@ export function createAdminRoutes(deps: AdminRouteDeps = {}) {
     return c.json(result);
   });
 
+  router.post("/logs/purge", async (c) => {
+    let body: { all?: unknown; before_ms?: unknown; reset_stats?: unknown };
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      return c.json({ error: "无效的 JSON 请求体" }, 400);
+    }
+    const range = parsePurgeRange(body);
+    if (!range.ok) {
+      return c.json({ error: range.error }, 400);
+    }
+    const repo = new D1Repository(c.env.DB);
+    const res = await repo.purgeViolationLogs({
+      all: range.all,
+      beforeMs: range.beforeMs,
+      resetStats: Boolean(body.reset_stats),
+    });
+    return c.json({
+      ok: true,
+      deleted: res.deleted,
+      stats_reset: res.statsReset,
+    });
+  });
+
   router.get("/recalls", async (c) => {
     const repo = new D1Repository(c.env.DB);
     const items = await repo.listPendingRecalls(50);
     return c.json({ items });
+  });
+
+  router.post("/recalls/purge", async (c) => {
+    let body: { all?: unknown; before_ms?: unknown; only_finished?: unknown };
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      return c.json({ error: "无效的 JSON 请求体" }, 400);
+    }
+    const range = parsePurgeRange(body);
+    if (!range.ok) {
+      return c.json({ error: range.error }, 400);
+    }
+    const repo = new D1Repository(c.env.DB);
+    const res = await repo.purgePendingRecalls({
+      all: range.all,
+      beforeMs: range.beforeMs,
+      onlyFinished: Boolean(body.only_finished),
+    });
+    return c.json({ ok: true, deleted: res.deleted });
   });
 
   router.post("/recalls/run", async (c) => {
@@ -358,6 +419,41 @@ export function createAdminRoutes(deps: AdminRouteDeps = {}) {
     const repo = new D1Repository(c.env.DB);
     const deleted = await repo.deleteEntity(entityType, openid);
     return c.json({ ok: true, deleted });
+  });
+
+  router.post("/entities/purge", async (c) => {
+    let body: {
+      all?: unknown;
+      before_ms?: unknown;
+      entity_type?: unknown;
+      keep_aliased?: unknown;
+    };
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      return c.json({ error: "无效的 JSON 请求体" }, 400);
+    }
+    const range = parsePurgeRange(body);
+    if (!range.ok) {
+      return c.json({ error: range.error }, 400);
+    }
+    const rawType = String(body.entity_type ?? "").trim();
+    const entityType = VALID_ENTITY_TYPES.has(rawType as QQEntityType)
+      ? (rawType as QQEntityType)
+      : "";
+    const repo = new D1Repository(c.env.DB);
+    const res = await repo.purgeEntities({
+      all: range.all,
+      beforeMs: range.beforeMs,
+      entityType,
+      keepAliased: Boolean(body.keep_aliased),
+      nowMs: deps.nowMs ? deps.nowMs() : Date.now(),
+    });
+    return c.json({
+      ok: true,
+      deleted: res.deleted,
+      deleted_memberships: res.deletedMemberships,
+    });
   });
 
   router.post("/entities/sync", async (c) => {
