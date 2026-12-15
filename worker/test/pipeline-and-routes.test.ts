@@ -468,4 +468,36 @@ describe("Standalone Worker End-to-End Integration", () => {
       "NEW_USER_1"
     );
   });
+
+  it("never invokes fetch with QQOfficialClient as `this` (workerd Illegal invocation guard)", async () => {
+    const db = createMockD1();
+    const repo = new D1Repository(db);
+    const { QQOfficialClient } = await import("../src/qq/client");
+
+    const strictFetch = async function (
+      this: unknown,
+      input: RequestInfo | URL
+    ): Promise<Response> {
+      if (this !== undefined && this !== globalThis) {
+        throw new TypeError("Illegal invocation");
+      }
+      if (String(input).includes("getAppAccessToken")) {
+        return new Response(
+          JSON.stringify({ access_token: "tok_ok", expires_in: 7200 }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ id: "MSG_OK" }), { status: 200 });
+    } as typeof fetch;
+
+    const client = new QQOfficialClient(repo, strictFetch);
+    const res = await client.sendC2CTextMessage(
+      createDefaultConfig(),
+      { DB: db, QQ_APP_ID: "123", QQ_APP_SECRET: "sec" },
+      "USER_1",
+      "hello"
+    );
+    expect(res.ok).toBe(true);
+    expect(res.sentId).toBe("MSG_OK");
+  });
 });

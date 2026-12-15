@@ -84,10 +84,18 @@ export function formatMuteExpireAt(
 }
 
 export class QQOfficialClient {
+  private readonly fetchImpl: typeof fetch;
+
   constructor(
     private readonly repo: D1Repository,
-    private readonly fetchImpl: typeof fetch = fetch
-  ) {}
+    fetchImpl?: typeof fetch
+  ) {
+    // Wrap in arrow function so global `fetch` is never invoked with `this = QQOfficialClient`
+    // (Cloudflare Workers throws "Illegal invocation" otherwise).
+    this.fetchImpl = fetchImpl
+      ? (input, init) => fetchImpl(input, init)
+      : (input, init) => globalThis.fetch(input, init);
+  }
 
   private async getAccessToken(
     appId: string,
