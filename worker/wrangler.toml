@@ -1,0 +1,27 @@
+name = "ai-inspection-worker"
+main = "src/index.ts"
+compatibility_date = "2025-11-01"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/webhook/*", "/api/*"]
+
+# 请通过 `npx wrangler d1 create ai-inspection-db` 创建 D1 数据库后替换 database_id
+[[d1_databases]]
+binding = "DB"
+database_name = "ai-inspection-db"
+database_id = "54691ccf-3ca1-4e11-8350-c544ceebfb7b"
+migrations_dir = "migrations"
+
+[vars]
+# 生产环境保持为 "true"；仅在本地联调无签名请求时可临时设为 "false"
+VERIFY_QQ_SIGNATURE = "true"
+# 敏感密钥请勿直接写入 wrangler.toml，请使用 `wrangler secret put` 设置：
+#   QQ_APP_ID        - QQ 官方机器人 AppID
+#   QQ_APP_SECRET    - QQ 官方机器人 AppSecret
+#   ADMIN_PASSWORD   - Web 管理后台登录密码
+#   CRON_SECRET      - 外部 Cron Trigger 鉴权令牌
+#   SESSION_SECRET   - 可选，用于签发后台 Cookie（留空则基于 ADMIN_PASSWORD 派生）
+#   ADMIN_OPENIDS    - 可选，逗号分隔的初始群内管理员 member_openid / user_openid

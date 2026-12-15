@@ -1,0 +1,216 @@
+import { useEffect, useState } from "react";
+import { RefreshCw, Search } from "lucide-react";
+import { api, formatTime, type ViolationLogRow } from "../api";
+
+export function LogsView() {
+  const [items, setItems] = useState<ViolationLogRow[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [groupOpenid, setGroupOpenid] = useState("");
+  const [memberOpenid, setMemberOpenid] = useState("");
+  const [source, setSource] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState("");
+
+  const pageSize = 20;
+
+  const load = async (targetPage = page) => {
+    setLoading(true);
+    setErr("");
+    try {
+      const res = await api.getLogs({
+        page: String(targetPage),
+        pageSize: String(pageSize),
+        group_openid: groupOpenid,
+        member_openid: memberOpenid,
+        source,
+      });
+      setItems(res.items);
+      setTotal(res.total);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "加载日志失败");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load(page);
+  }, [page]);
+
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+
+  return (
+    <div>
+      <div className="page-header">
+        <div>
+          <h1>审计日志</h1>
+          <div className="page-sub">持久化存储在 D1 的全部违规拦截记录</div>
+        </div>
+        <button className="btn" onClick={() => load(page)} disabled={loading}>
+          <RefreshCw size={14} /> 刷新
+        </button>
+      </div>
+
+      <div className="card">
+        <div className="row">
+          <input
+            className="input"
+            style={{ width: 220 }}
+            placeholder="按 group_openid 筛选"
+            value={groupOpenid}
+            onChange={(e) => setGroupOpenid(e.target.value)}
+          />
+          <input
+            className="input"
+            style={{ width: 220 }}
+            placeholder="按 member_openid 筛选"
+            value={memberOpenid}
+            onChange={(e) => setMemberOpenid(e.target.value)}
+          />
+          <select
+            className="select"
+            style={{ width: 150 }}
+            value={source}
+            onChange={(e) => setSource(e.target.value)}
+          >
+            <option value="">全部来源</option>
+            <option value="keyword">本地敏感词</option>
+            <option value="llm_tool">LLM 工具调用</option>
+            <option value="llm">LLM JSON</option>
+            <option value="llm_text">LLM 纯文本兜底</option>
+          </select>
+          <button
+            className="btn btn-primary"
+            onClick={() => {
+              setPage(1);
+              void load(1);
+            }}
+          >
+            <Search size={14} /> 查询
+          </button>
+          <div className="spacer" />
+          <span className="hint">共 {total} 条记录</span>
+        </div>
+      </div>
+
+      {err && <div className="alert alert-err">{err}</div>}
+
+      <div className="card">
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>群 / 成员</th>
+                <th>分类与来源</th>
+                <th>执行与接口状态</th>
+                <th>摘要与原因</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.length === 0 ? (
+                <tr>
+                  <td colSpan={5} style={{ textAlign: "center", color: "#93a3c7" }}>
+                    暂无匹配记录
+                  </td>
+                </tr>
+              ) : (
+                items.map((log) => (
+                  <tr key={log.id}>
+                    <td className="mono" style={{ whiteSpace: "nowrap" }}>
+                      {formatTime(log.created_at)}
+                    </td>
+                    <td>
+                      <div>
+                        {log.sender_name}{" "}
+                        {log.member_role !== "member" && (
+                          <span className="badge badge-warn">
+                            {log.member_role}
+                          </span>
+                        )}
+                      </div>
+                      <div className="hint mono">成员: {log.member_openid}</div>
+                      <div className="hint mono">群: {log.group_openid}</div>
+                    </td>
+                    <td>
+                      <span className="badge badge-danger">
+                        {log.category_name}
+                      </span>
+                      <div className="hint mono">
+                        {log.category_key} · {(log.confidence * 100).toFixed(0)}%
+                      </div>
+                      <div className="hint">来源: {log.source}</div>
+                    </td>
+                    <td>
+                      {log.is_privileged ? (
+                        <span className="badge badge-warn">
+                          {log.punishment_skipped_reason}
+                        </span>
+                      ) : (
+                        <>
+                          <div className="row" style={{ gap: 4 }}>
+                            <span
+                              className={`badge ${log.recalled ? "badge-ok" : "badge-info"}`}
+                            >
+                              撤回: {log.recalled ? "成功" : log.recall_error ? "失败" : "否"}
+                            </span>
+                            <span
+                              className={`badge ${log.muted ? "badge-warn" : "badge-info"}`}
+                            >
+                              禁言:{" "}
+                              {log.muted
+                                ? `${log.mute_minutes}m`
+                                : log.mute_error
+                                  ? "失败"
+                                  : "否"}
+                            </span>
+                            {log.escalated ? (
+                              <span className="badge badge-danger">
+                                累犯第 {log.violation_count} 次升级
+                              </span>
+                            ) : null}
+                          </div>
+                          {log.recall_error && (
+                            <div className="hint">撤回错误: {log.recall_error}</div>
+                          )}
+                          {log.mute_error && (
+                            <div className="hint">禁言错误: {log.mute_error}</div>
+                          )}
+                        </>
+                      )}
+                    </td>
+                    <td style={{ maxWidth: 320 }}>
+                      <div>{log.message_preview}</div>
+                      <div className="hint">理由：{log.reason}</div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="row" style={{ marginTop: 14, justifyContent: "flex-end" }}>
+          <button
+            className="btn btn-sm"
+            disabled={page <= 1}
+            onClick={() => setPage((p) => p - 1)}
+          >
+            上一页
+          </button>
+          <span className="hint">
+            第 {page} / {totalPages} 页
+          </span>
+          <button
+            className="btn btn-sm"
+            disabled={page >= totalPages}
+            onClick={() => setPage((p) => p + 1)}
+          >
+            下一页
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

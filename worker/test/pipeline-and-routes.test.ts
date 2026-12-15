@@ -1,0 +1,414 @@
+import { describe, expect, it } from "vitest";
+import { createDefaultConfig, MASKED_SECRET } from "../src/config/defaults";
+import { D1Repository } from "../src/db/repo";
+import { createApp } from "../src/index";
+import { TOOL_NAME } from "../src/moderation/llm";
+import { signQQValidation } from "../src/qq/signature";
+import type { Env } from "../src/types";
+import { createMockD1 } from "./helpers/mock-d1";
+
+interface RecordedRequest {
+  method: string;
+  url: string;
+  body: unknown;
+}
+
+function createTestHarness(initialNowMs = Date.parse("2026-12-15T14:00:00+08:00")) {
+  let currentNow = initialNowMs;
+  const db = createMockD1();
+  const repo = new D1Repository(db);
+  const requests: RecordedRequest[] = [];
+  let llmVerdict = {
+    violated: true,
+    category: "spam_ad",
+    confidence: 0.91,
+    reason: "包含引流广告内容",
+  };
+  let recallShouldFail = false;
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    let body: unknown = null;
+    if (typeof init?.body === "string") {
+      try {
+        body = JSON.parse(init.body);
+      } catch {
+        body = init.body;
+      }
+    }
+    requests.push({ method, url, body });
+
+    if (url.includes("getAppAccessToken")) {
+      return new Response(
+        JSON.stringify({ access_token: "mock_qq_token", expires_in: 7200 }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/chat/completions")) {
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                tool_calls: [
+                  {
+                    function: {
+                      name: TOOL_NAME,
+                      arguments: JSON.stringify(llmVerdict),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (method === "DELETE" && url.includes("/messages/")) {
+      if (recallShouldFail) {
+        return new Response(JSON.stringify({ message: "temp error" }), {
+          status: 500,
+        });
+      }
+      return new Response(null, { status: 204 });
+    }
+    if (method === "POST" && url.includes("/restrict_chat_setting")) {
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    if (method === "POST" && url.includes("/messages")) {
+      return new Response(JSON.stringify({ id: "BOT_NOTICE_MSG_999" }), {
+        status: 200,
+      });
+    }
+    if (url.startsWith("https://img.qq.test/")) {
+      return new Response(new Uint8Array([1, 2, 3, 4]), {
+        status: 200,
+        headers: { "Content-Type": "image/png" },
+      });
+    }
+    return new Response("not found", { status: 404 });
+  };
+
+  const env: Env = {
+    DB: db,
+    QQ_APP_ID: "102000123",
+    QQ_APP_SECRET: "test_secret_key_for_ed25519",
+    ADMIN_PASSWORD: "super_admin_password",
+    CRON_SECRET: "super_cron_secret",
+    ADMIN_OPENIDS: "ADMIN_OPENID_1",
+    VERIFY_QQ_SIGNATURE: "true",
+  };
+
+  const app = createApp({
+    fetchImpl: mockFetch,
+    nowMs: () => currentNow,
+    awaitWebhookBackground: true,
+  });
+
+  async function sendSignedWebhook(payload: Record<string, unknown>) {
+    const raw = JSON.stringify(payload);
+    const ts = String(Math.floor(currentNow / 1000));
+    const sig = await signQQValidation(env.QQ_APP_SECRET!, ts, raw);
+    return app.fetch(
+      new Request("https://bot.example.com/webhook/qq", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Signature-Timestamp": ts,
+          "X-Signature-Ed25519": sig,
+        },
+        body: raw,
+      }),
+      env
+    );
+  }
+
+  return {
+    app,
+    env,
+    repo,
+    requests,
+    sendSignedWebhook,
+    setNow: (ms: number) => {
+      currentNow = ms;
+    },
+    setLlmVerdict: (v: typeof llmVerdict) => {
+      llmVerdict = v;
+    },
+    setRecallShouldFail: (v: boolean) => {
+      recallShouldFail = v;
+    },
+  };
+}
+
+describe("Standalone Worker End-to-End Integration", () => {
+  it("handles QQ op=13 validation challenge and rejects invalid signature", async () => {
+    const { app, env } = createTestHarness();
+
+    const op13Resp = await app.fetch(
+      new Request("https://bot.example.com/webhook/qq", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          op: 13,
+          d: { plain_token: "hello_qq", event_ts: "1735000123" },
+        }),
+      }),
+      env
+    );
+    expect(op13Resp.status).toBe(200);
+    const data = (await op13Resp.json()) as {
+      plain_token: string;
+      signature: string;
+    };
+    expect(data.plain_token).toBe("hello_qq");
+    expect(data.signature).toMatch(/^[0-9a-f]{128}$/);
+
+    // Invalid signature on op=0 should return 401
+    const badResp = await app.fetch(
+      new Request("https://bot.example.com/webhook/qq", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Signature-Timestamp": "1735000123",
+          "X-Signature-Ed25519": "00".repeat(64),
+        },
+        body: JSON.stringify({ op: 0, t: "GROUP_MESSAGE_CREATE", d: {} }),
+      }),
+      env
+    );
+    expect(badResp.status).toBe(401);
+  });
+
+  it("enforces idempotency, keyword blocklist, privileged admin protection, escalation, fixed QQ notifications, and external Cron recall", async () => {
+    const h = createTestHarness();
+    const cfg = createDefaultConfig();
+    cfg.scope.monitored_group_ids = ["GROUP_A"];
+    cfg.llm.primary = {
+      base_url: "https://llm.test/v1",
+      api_key: "sk-test",
+      model: "gpt-test",
+    };
+    cfg.moderation_policy.auto_delete_notice_seconds = 30;
+    cfg.moderation_policy.admin_notify_targets = [
+      { type: "group", openid: "ADMIN_GROUP_1", label: "管理群" },
+      { type: "user", openid: "ADMIN_USER_1", label: "群主私聊" },
+    ];
+    cfg.whitelist_and_filter.exempt_group_admins = false; // test protection branch
+    cfg.whitelist_and_filter.keyword_blocklist = ["违禁词"];
+    cfg.whitelist_and_filter.keyword_category_name = "自定义敏感词";
+    cfg.whitelist_and_filter.keyword_action = "recall_only";
+    cfg.escalation.enabled = true;
+    cfg.escalation.threshold_count = 2;
+    cfg.escalation.escalate_mute_minutes = 90;
+    await h.repo.saveConfig(cfg);
+
+    // 1) Normal member hits local keyword blocklist (recall_only, no mute yet)
+    const msg1 = {
+      op: 0,
+      id: "EV_1",
+      t: "GROUP_MESSAGE_CREATE",
+      d: {
+        id: "MSG_1",
+        group_openid: "GROUP_A",
+        content: "这是违禁词测试",
+        author: { member_openid: "USER_1", username: "张三", member_role: "member" },
+      },
+    };
+    const r1 = await h.sendSignedWebhook(msg1);
+    expect(r1.status).toBe(200);
+
+    // Duplicate event EV_1 must be ignored
+    const prevCount = h.requests.length;
+    await h.sendSignedWebhook(msg1);
+    expect(h.requests.length).toBe(prevCount);
+
+    // Verify recall called, mute NOT called, group notice sent, admin group & C2C notified
+    expect(
+      h.requests.some(
+        (r) => r.method === "DELETE" && r.url.includes("/groups/GROUP_A/messages/MSG_1")
+      )
+    ).toBe(true);
+    expect(
+      h.requests.some((r) => r.url.includes("/restrict_chat_setting"))
+    ).toBe(false);
+    expect(
+      h.requests.some((r) => r.url.includes("/groups/ADMIN_GROUP_1/messages"))
+    ).toBe(true);
+    expect(
+      h.requests.some((r) => r.url.includes("/users/ADMIN_USER_1/messages"))
+    ).toBe(true);
+
+    // Pending recall queued in D1
+    expect(await h.repo.countPendingRecalls()).toBe(1);
+
+    // 2) Same member violates a 2nd time -> triggers escalation mute (90m)
+    await h.sendSignedWebhook({
+      op: 0,
+      id: "EV_2",
+      t: "GROUP_MESSAGE_CREATE",
+      d: {
+        id: "MSG_2",
+        group_openid: "GROUP_A",
+        content: "第二次发违禁词",
+        author: { member_openid: "USER_1", username: "张三", member_role: "member" },
+      },
+    });
+    expect(
+      h.requests.some((r) => r.url.includes("/restrict_chat_setting"))
+    ).toBe(true);
+
+    // 3) Group owner violates when exempt_group_admins=false -> NEVER recall/mute or send group warning
+    const reqBeforeOwner = h.requests.length;
+    await h.sendSignedWebhook({
+      op: 0,
+      id: "EV_OWNER",
+      t: "GROUP_MESSAGE_CREATE",
+      d: {
+        id: "MSG_OWNER",
+        group_openid: "GROUP_A",
+        content: "群主测试违禁词",
+        author: { member_openid: "OWNER_1", username: "群主", member_role: "owner" },
+      },
+    });
+    const ownerReqs = h.requests.slice(reqBeforeOwner);
+    expect(ownerReqs.some((r) => r.method === "DELETE")).toBe(false);
+    expect(ownerReqs.some((r) => r.url.includes("/restrict_chat_setting"))).toBe(
+      false
+    );
+    expect(ownerReqs.some((r) => r.url.includes("/groups/GROUP_A/messages"))).toBe(
+      false
+    );
+    // Admin alert still sent
+    expect(ownerReqs.some((r) => r.url.includes("/users/ADMIN_USER_1/messages"))).toBe(
+      true
+    );
+
+    // 4) External Cron Trigger auth check + delayed recall execution
+    const unauthCron = await h.app.fetch(
+      new Request("https://bot.example.com/api/cron/tick", { method: "POST" }),
+      h.env
+    );
+    expect(unauthCron.status).toBe(401);
+
+    // Advance time by 35 seconds so pending recalls are due
+    h.setNow(Date.parse("2026-12-15T14:00:35+08:00"));
+    const cronResp = await h.app.fetch(
+      new Request("https://bot.example.com/api/cron/tick", {
+        method: "POST",
+        headers: { Authorization: "Bearer super_cron_secret" },
+      }),
+      h.env
+    );
+    expect(cronResp.status).toBe(200);
+    const cronBody = (await cronResp.json()) as {
+      processed: number;
+      recalled: number;
+    };
+    expect(cronBody.processed).toBe(2);
+    expect(cronBody.recalled).toBe(2);
+    expect(await h.repo.countPendingRecalls()).toBe(0);
+  });
+
+  it("does not bypass image moderation when text matches keyword_allowlist", async () => {
+    const h = createTestHarness();
+    const cfg = createDefaultConfig();
+    cfg.scope.monitored_group_ids = ["GROUP_IMG"];
+    cfg.whitelist_and_filter.keyword_allowlist = ["早安"];
+    cfg.llm.primary = {
+      base_url: "https://llm.test/v1",
+      api_key: "sk-test",
+      model: "gpt-vision",
+    };
+    await h.repo.saveConfig(cfg);
+
+    await h.sendSignedWebhook({
+      op: 0,
+      id: "EV_IMG_1",
+      t: "GROUP_MESSAGE_CREATE",
+      d: {
+        id: "MSG_IMG_1",
+        group_openid: "GROUP_IMG",
+        content: "早安",
+        attachments: [
+          { content_type: "image/png", url: "https://img.qq.test/ad.png" },
+        ],
+        author: { member_openid: "U_IMG", username: "图广告", member_role: "member" },
+      },
+    });
+
+    // Must have called LLM instead of allowlisting!
+    expect(
+      h.requests.some((r) => r.url.includes("/chat/completions"))
+    ).toBe(true);
+  });
+
+  it("supports /audit commands and Admin WebUI auth + secret masking", async () => {
+    const h = createTestHarness();
+
+    // /audit enable from configured ADMIN_OPENID_1
+    await h.sendSignedWebhook({
+      op: 0,
+      id: "EV_CMD_1",
+      t: "GROUP_MESSAGE_CREATE",
+      d: {
+        id: "MSG_CMD_1",
+        group_openid: "GROUP_NEW",
+        content: "/audit enable",
+        author: { member_openid: "ADMIN_OPENID_1", username: "管理", member_role: "admin" },
+      },
+    });
+    const updatedCfg = await h.repo.getConfig();
+    expect(updatedCfg.scope.monitored_group_ids).toContain("GROUP_NEW");
+
+    // Admin API rejects unauthenticated access
+    const unauth = await h.app.fetch(
+      new Request("https://bot.example.com/api/config"),
+      h.env
+    );
+    expect(unauth.status).toBe(401);
+
+    // Login -> receives Set-Cookie
+    const loginResp = await h.app.fetch(
+      new Request("https://bot.example.com/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: "super_admin_password" }),
+      }),
+      h.env
+    );
+    expect(loginResp.status).toBe(200);
+    const cookie = loginResp.headers.get("Set-Cookie")!.split(";")[0];
+
+    // Save config with real API key -> GET returns masked secret -> PUT with masked keeps real secret
+    const cfg = createDefaultConfig();
+    cfg.llm.primary.api_key = "sk-real-secret-999";
+    const putResp = await h.app.fetch(
+      new Request("https://bot.example.com/api/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Cookie: cookie },
+        body: JSON.stringify(cfg),
+      }),
+      h.env
+    );
+    expect(putResp.status).toBe(200);
+    const putJson = (await putResp.json()) as { config: typeof cfg };
+    expect(putJson.config.llm.primary.api_key).toBe(MASKED_SECRET);
+
+    // Save again sending masked placeholder -> real secret preserved in D1
+    putJson.config.enabled = false;
+    await h.app.fetch(
+      new Request("https://bot.example.com/api/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Cookie: cookie },
+        body: JSON.stringify(putJson.config),
+      }),
+      h.env
+    );
+    const rawInDb = await h.repo.getConfig();
+    expect(rawInDb.enabled).toBe(false);
+    expect(rawInDb.llm.primary.api_key).toBe("sk-real-secret-999");
+  });
+});
