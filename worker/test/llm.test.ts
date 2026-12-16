@@ -225,4 +225,58 @@ describe("LLM moderation engine and keyword helpers", () => {
     expect(attempts).toBe(1);
     expect(sleepDelays).toEqual([]);
   });
+
+  it("never invokes fetch with params object as `this` (workerd Illegal invocation guard)", async () => {
+    const cfg = createDefaultConfig();
+    cfg.llm.primary = {
+      base_url: "https://strict-this.test/v1",
+      api_key: "sk-strict",
+      model: "strict-model",
+    };
+    cfg.llm.max_retries = 0;
+
+    const strictFetch = async function (
+      this: unknown
+    ): Promise<Response> {
+      if (this !== undefined && this !== globalThis) {
+        throw new TypeError("Illegal invocation");
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                tool_calls: [
+                  {
+                    function: {
+                      name: TOOL_NAME,
+                      arguments: JSON.stringify({
+                        violated: false,
+                        category: "safe",
+                        confidence: 0,
+                        reason: "正常",
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    } as typeof fetch;
+
+    const decision = await auditMessageWithLlm({
+      text: "你好",
+      imageUrls: [],
+      senderName: "测试",
+      senderId: "u4",
+      contextLines: [],
+      categories: buildActiveCategories(cfg),
+      config: cfg,
+      fetchImpl: strictFetch,
+    });
+    expect(decision.violated).toBe(false);
+  });
 });

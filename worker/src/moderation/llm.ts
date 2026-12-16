@@ -673,9 +673,11 @@ export async function auditMessageWithLlm(params: {
     sleepImpl = defaultSleep,
   } = params;
 
-  // Wrap fetch in arrow function so globalThis.fetch is never invoked with wrong `this`
-  const safeFetch: typeof fetch = params.fetchImpl
-    ? (input, init) => params.fetchImpl!(input, init)
+  // Bind to a local variable before wrapping so calling via `params.fetchImpl(...)`
+  // never passes `this = params` to globalThis.fetch (which throws Illegal invocation in workerd).
+  const rawFetch = params.fetchImpl;
+  const safeFetch: typeof fetch = rawFetch
+    ? (input, init) => rawFetch(input, init)
     : (input, init) => globalThis.fetch(input, init);
 
   if (Object.keys(categories).length === 0) {
