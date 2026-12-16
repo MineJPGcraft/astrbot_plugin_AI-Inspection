@@ -18,6 +18,50 @@ const DEFAULT_SYSTEM_PROMPT = `你是一名严谨、客观、高效的 QQ 群内
 5. 无论消息是否违规，都必须且只能调用一次 \`${TOOL_NAME}\` 工具提交结论，不要直接回复普通文本。`;
 
 const MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024; // 4 MB
+const MAX_RETRY_BACKOFF_MS = 8000;
+
+class LlmRequestError extends Error {
+  readonly retryable: boolean;
+  readonly status?: number;
+  readonly retryAfterMs?: number;
+
+  constructor(
+    message: string,
+    opts: { retryable: boolean; status?: number; retryAfterMs?: number }
+  ) {
+    super(message);
+    this.name = "LlmRequestError";
+    this.retryable = opts.retryable;
+    this.status = opts.status;
+    this.retryAfterMs = opts.retryAfterMs;
+  }
+}
+
+function isRetryableHttpStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}
+
+function parseRetryAfterMs(headerValue: string | null): number | undefined {
+  if (!headerValue) return undefined;
+  const trimmed = headerValue.trim();
+  if (!trimmed) return undefined;
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.max(100, Math.min(MAX_RETRY_BACKOFF_MS, Math.round(seconds * 1000)));
+  }
+  const targetMs = Date.parse(trimmed);
+  if (Number.isFinite(targetMs)) {
+    const diff = targetMs - Date.now();
+    if (diff > 0) {
+      return Math.max(100, Math.min(MAX_RETRY_BACKOFF_MS, diff));
+    }
+  }
+  return undefined;
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export function checkKeywordAllowlist(
   text: string,
@@ -398,31 +442,23 @@ function buildCompletionsEndpoint(baseUrl: string): string {
   return `${trimmed}/chat/completions`;
 }
 
-async function callSingleProvider(
+async function callSingleProviderOnce(
   provider: LlmProviderConfig,
   systemPrompt: string,
   userPrompt: string,
-  imageUrls: string[],
+  resolvedImages: string[],
   categories: Record<string, CategoryRule>,
   temperature: number,
   timeoutSeconds: number,
-  inlineImageBase64: boolean,
   fetchImpl: typeof fetch
 ): Promise<{ toolArgs: Record<string, unknown> | null; rawText: string }> {
   if (!provider.base_url || !provider.model) {
-    throw new Error("LLM 提供商未配置 base_url 或 model");
+    throw new LlmRequestError("LLM 提供商未配置 base_url 或 model", {
+      retryable: false,
+    });
   }
 
   const endpoint = buildCompletionsEndpoint(provider.base_url);
-  const resolvedImages =
-    imageUrls.length > 0
-      ? await Promise.all(
-          imageUrls.map((u) =>
-            resolveImageForLlm(u, inlineImageBase64, fetchImpl)
-          )
-        )
-      : [];
-
   const userContent: unknown =
     resolvedImages.length > 0
       ? [
@@ -442,9 +478,7 @@ async function callSingleProvider(
     headers.Authorization = `Bearer ${provider.api_key}`;
   }
 
-  const sendRequest = async (
-    toolChoice: unknown
-  ): Promise<Response> => {
+  const sendRequest = async (toolChoice: unknown): Promise<Response> => {
     const body: Record<string, unknown> = {
       model: provider.model,
       temperature,
@@ -476,29 +510,57 @@ async function callSingleProvider(
     if (/tool_choice|function/i.test(firstErr)) {
       resp = await sendRequest("auto");
     } else {
-      throw new Error(`LLM HTTP ${resp.status}: ${firstErr.slice(0, 300)}`);
+      throw new LlmRequestError(
+        `LLM HTTP ${resp.status}: ${firstErr.slice(0, 300)}`,
+        { retryable: false, status: resp.status }
+      );
     }
   }
 
   const bodyText = await resp.text();
   if (!resp.ok) {
-    throw new Error(`LLM HTTP ${resp.status}: ${bodyText.slice(0, 300)}`);
+    throw new LlmRequestError(
+      `LLM HTTP ${resp.status}: ${bodyText.slice(0, 300)}`,
+      {
+        retryable: isRetryableHttpStatus(resp.status),
+        status: resp.status,
+        retryAfterMs: parseRetryAfterMs(resp.headers.get("retry-after")),
+      }
+    );
   }
 
-  const payload = JSON.parse(bodyText) as {
+  let payload: {
     choices?: Array<{
       message?: {
         content?: string | null;
         tool_calls?: Array<{
-          function?: { name?: string; arguments?: string | Record<string, unknown> };
+          function?: {
+            name?: string;
+            arguments?: string | Record<string, unknown>;
+          };
         }>;
       };
     }>;
   };
+  try {
+    payload = JSON.parse(bodyText) as typeof payload;
+  } catch {
+    throw new LlmRequestError(
+      `LLM 返回了无效 JSON: ${bodyText.slice(0, 200)}`,
+      { retryable: true, status: resp.status }
+    );
+  }
 
   const msg = payload.choices?.[0]?.message;
-  const rawText = typeof msg?.content === "string" ? msg.content : "";
-  const toolCalls = msg?.tool_calls ?? [];
+  if (!msg) {
+    throw new LlmRequestError("LLM 响应缺少 choices[0].message", {
+      retryable: true,
+      status: resp.status,
+    });
+  }
+
+  const rawText = typeof msg.content === "string" ? msg.content : "";
+  const toolCalls = msg.tool_calls ?? [];
 
   if (toolCalls.length > 0) {
     const preferred =
@@ -518,6 +580,77 @@ async function callSingleProvider(
   return { toolArgs: null, rawText };
 }
 
+async function callSingleProviderWithRetry(params: {
+  provider: LlmProviderConfig;
+  systemPrompt: string;
+  userPrompt: string;
+  resolvedImages: string[];
+  categories: Record<string, CategoryRule>;
+  temperature: number;
+  timeoutSeconds: number;
+  maxRetries: number;
+  retryDelayMs: number;
+  fetchImpl: typeof fetch;
+  sleepImpl: (ms: number) => Promise<void>;
+}): Promise<{ toolArgs: Record<string, unknown> | null; rawText: string }> {
+  const {
+    provider,
+    systemPrompt,
+    userPrompt,
+    resolvedImages,
+    categories,
+    temperature,
+    timeoutSeconds,
+    maxRetries,
+    retryDelayMs,
+    fetchImpl,
+    sleepImpl,
+  } = params;
+
+  const clampedRetries = Math.max(0, Math.min(5, Math.trunc(maxRetries)));
+  const baseDelay = Math.max(100, Math.min(10_000, Math.trunc(retryDelayMs)));
+  const maxAttempts = 1 + clampedRetries;
+
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await callSingleProviderOnce(
+        provider,
+        systemPrompt,
+        userPrompt,
+        resolvedImages,
+        categories,
+        temperature,
+        timeoutSeconds,
+        fetchImpl
+      );
+    } catch (err) {
+      lastError = err;
+      const retryable =
+        err instanceof LlmRequestError ? err.retryable : true;
+      if (!retryable || attempt >= maxAttempts) {
+        throw err;
+      }
+
+      const backoffMs = Math.min(
+        MAX_RETRY_BACKOFF_MS,
+        baseDelay * 2 ** (attempt - 1)
+      );
+      const waitMs =
+        err instanceof LlmRequestError && err.retryAfterMs !== undefined
+          ? err.retryAfterMs
+          : backoffMs;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.warn(
+        `[AI-Inspection] LLM (${provider.model || "未命名"}) 第 ${attempt}/${maxAttempts} 次调用失败 (${errMsg})，${waitMs}ms 后自动重试...`
+      );
+      await sleepImpl(waitMs);
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
+
 export async function auditMessageWithLlm(params: {
   text: string;
   imageUrls: string[];
@@ -527,6 +660,7 @@ export async function auditMessageWithLlm(params: {
   categories: Record<string, CategoryRule>;
   config: AppConfig;
   fetchImpl?: typeof fetch;
+  sleepImpl?: (ms: number) => Promise<void>;
 }): Promise<AuditDecision> {
   const {
     text,
@@ -536,8 +670,13 @@ export async function auditMessageWithLlm(params: {
     contextLines,
     categories,
     config,
-    fetchImpl = fetch,
+    sleepImpl = defaultSleep,
   } = params;
+
+  // Wrap fetch in arrow function so globalThis.fetch is never invoked with wrong `this`
+  const safeFetch: typeof fetch = params.fetchImpl
+    ? (input, init) => params.fetchImpl!(input, init)
+    : (input, init) => globalThis.fetch(input, init);
 
   if (Object.keys(categories).length === 0) {
     return {
@@ -554,6 +693,8 @@ export async function auditMessageWithLlm(params: {
 
   const llmCfg = config.llm;
   const debugLog = config.qq_official_api.debug_log;
+  const maxRetries = llmCfg.max_retries ?? 2;
+  const retryDelayMs = llmCfg.retry_delay_ms ?? 1000;
   const systemPrompt = buildSystemPrompt(
     categories,
     llmCfg.extra_system_prompt,
@@ -566,6 +707,16 @@ export async function auditMessageWithLlm(params: {
     imageUrls.length,
     contextLines
   );
+
+  // Resolve images once so retries and fallback providers reuse the same inline Base64 payloads
+  const resolvedImages =
+    imageUrls.length > 0
+      ? await Promise.all(
+          imageUrls.map((u) =>
+            resolveImageForLlm(u, llmCfg.inline_image_base64, safeFetch)
+          )
+        )
+      : [];
 
   const providers: LlmProviderConfig[] = [llmCfg.primary];
   if (
@@ -582,23 +733,25 @@ export async function auditMessageWithLlm(params: {
 
   for (const provider of providers) {
     try {
-      const res = await callSingleProvider(
+      const res = await callSingleProviderWithRetry({
         provider,
         systemPrompt,
         userPrompt,
-        imageUrls,
+        resolvedImages,
         categories,
-        llmCfg.temperature,
-        llmCfg.llm_timeout_seconds,
-        llmCfg.inline_image_base64,
-        fetchImpl
-      );
+        temperature: llmCfg.temperature,
+        timeoutSeconds: llmCfg.llm_timeout_seconds,
+        maxRetries,
+        retryDelayMs,
+        fetchImpl: safeFetch,
+        sleepImpl,
+      });
       toolArgs = res.toolArgs;
       rawText = res.rawText;
       lastError = null;
       break;
     } catch (err) {
-      if (imageUrls.length > 0 && text.trim()) {
+      if (resolvedImages.length > 0 && text.trim()) {
         console.warn(
           `[AI-Inspection] 含图片审核请求失败 (${err})，尝试降级为纯文本审核`
         );
@@ -610,17 +763,19 @@ export async function auditMessageWithLlm(params: {
             0,
             contextLines
           );
-          const retry = await callSingleProvider(
+          const retry = await callSingleProviderWithRetry({
             provider,
             systemPrompt,
-            textOnlyPrompt,
-            [],
+            userPrompt: textOnlyPrompt,
+            resolvedImages: [],
             categories,
-            llmCfg.temperature,
-            llmCfg.llm_timeout_seconds,
-            false,
-            fetchImpl
-          );
+            temperature: llmCfg.temperature,
+            timeoutSeconds: llmCfg.llm_timeout_seconds,
+            maxRetries,
+            retryDelayMs,
+            fetchImpl: safeFetch,
+            sleepImpl,
+          });
           toolArgs = retry.toolArgs;
           rawText = retry.rawText;
           lastError = null;

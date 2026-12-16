@@ -599,6 +599,46 @@ export function ConfigView({
               </div>
             </div>
 
+            <div className="grid-2" style={{ marginBottom: 14 }}>
+              <div className="field">
+                <label>失败自动重试次数 (0~5，推荐 2)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={5}
+                  className="input"
+                  value={config.llm.max_retries}
+                  onChange={(e) =>
+                    update(
+                      (d) => (d.llm.max_retries = Number(e.target.value))
+                    )
+                  }
+                />
+                <div className="hint">
+                  遇超时、网络抖动、HTTP 429/5xx 或无效 JSON 时自动重试；401/403/404 等配置错误不重试直接快速失败或降级。
+                </div>
+              </div>
+              <div className="field">
+                <label>重试基础间隔 (100~10000 毫秒)</label>
+                <input
+                  type="number"
+                  min={100}
+                  max={10000}
+                  step={100}
+                  className="input"
+                  value={config.llm.retry_delay_ms}
+                  onChange={(e) =>
+                    update(
+                      (d) => (d.llm.retry_delay_ms = Number(e.target.value))
+                    )
+                  }
+                />
+                <div className="hint">
+                  按指数退避递增（如 1000ms → 2000ms，上限 8000ms），若上游返回 Retry-After 响应头则优先遵循。
+                </div>
+              </div>
+            </div>
+
             <div className="field">
               <label>额外补充给 LLM 的审核提示（本群专属群规 / 豁免语境）</label>
               <textarea

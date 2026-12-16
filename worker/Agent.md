@@ -114,7 +114,7 @@ worker/
 8. **上下文读写**：先读 `getRecentContext()`，再 `recordRecentMessage()`（即使豁免用户也入上下文以保持语义连贯）。
 9. **非黑名单过滤**：机器人管理员豁免 → QQ 群主/群管豁免 → 用户白名单 → 纯表情忽略 → 最小文本长度（仅限无图消息）→ 安全词白名单（**仅限无图纯文本，防止 safe text + 违规图绕过**）。
 10. **本地敏感词极速层**：`checkKeywordBlocklist()` 命中后使用独立 `keyword_*` 策略直接触发 `handleViolation()`，零 LLM 消耗。
-11. **AI LLM 审核层**：仅在 `effectiveMode === "full"`、存在启用分类、且 `repo.allowAudit()` 未触发每分钟限流时执行；`auditMessageWithLlm()` 优先调用主模型，异常时按需降级备用模型；当 `decision.violated && decision.confidence >= threshold` 时触发 `handleViolation()`。
+11. **AI LLM 审核层**：仅在 `effectiveMode === "full"`、存在启用分类、且 `repo.allowAudit()` 未触发每分钟限流时执行；`auditMessageWithLlm()` 预解析一次图片 Base64，单提供商按 `max_retries`（默认 2，范围 0~5）与 `retry_delay_ms`（默认 1000ms，指数退避上限 8000ms，支持 `Retry-After`）自动重试可恢复错误（超时、网络抖动、408/429/5xx、无效 JSON），对 400/401/403/404 不可重试错误快速失败；主模型耗尽后按需降级备用模型；当 `decision.violated && decision.confidence >= threshold` 时触发 `handleViolation()`。
 
 ### 3.3 违规处置、群管保护与通知 (`handleViolation`)
 - **QQ 群主/群管保护分支**（`memberRole === "owner" || memberRole === "admin"`）：

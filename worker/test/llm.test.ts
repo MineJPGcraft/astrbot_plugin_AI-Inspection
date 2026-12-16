@@ -43,7 +43,7 @@ describe("LLM moderation engine and keyword helpers", () => {
     expect(safeText.source).toBe("llm_text");
   });
 
-  it("uses function calling and falls back to backup provider on failure", async () => {
+  it("retries transient LLM errors with exponential backoff and falls back to backup provider", async () => {
     const cfg = createDefaultConfig();
     cfg.llm.primary = {
       base_url: "https://primary.test/v1",
@@ -56,8 +56,11 @@ describe("LLM moderation engine and keyword helpers", () => {
       api_key: "sk-fallback",
       model: "fallback-model",
     };
+    cfg.llm.max_retries = 2;
+    cfg.llm.retry_delay_ms = 500;
 
     const calledUrls: string[] = [];
+    const sleepDelays: number[] = [];
     const mockFetch: typeof fetch = async (input) => {
       const url = String(input);
       calledUrls.push(url);
@@ -100,14 +103,126 @@ describe("LLM moderation engine and keyword helpers", () => {
       categories: buildActiveCategories(cfg),
       config: cfg,
       fetchImpl: mockFetch,
+      sleepImpl: async (ms) => {
+        sleepDelays.push(ms);
+      },
     });
 
     expect(calledUrls).toEqual([
       "https://primary.test/v1/chat/completions",
+      "https://primary.test/v1/chat/completions",
+      "https://primary.test/v1/chat/completions",
       "https://fallback.test/v1/chat/completions",
     ]);
+    expect(sleepDelays).toEqual([500, 1000]);
     expect(decision.violated).toBe(true);
     expect(decision.category_key).toBe("fraud_phishing");
     expect(decision.source).toBe("llm_tool");
+  });
+
+  it("recovers automatically without a fallback provider when retries succeed and honors Retry-After", async () => {
+    const cfg = createDefaultConfig();
+    cfg.llm.primary = {
+      base_url: "https://only-primary.test/v1",
+      api_key: "sk-only",
+      model: "only-model",
+    };
+    cfg.llm.fallback.enabled = false;
+    cfg.llm.max_retries = 2;
+    cfg.llm.retry_delay_ms = 600;
+
+    let attempts = 0;
+    const sleepDelays: number[] = [];
+    const mockFetch: typeof fetch = async () => {
+      attempts++;
+      if (attempts === 1) {
+        throw new TypeError("network reset");
+      }
+      if (attempts === 2) {
+        return new Response("rate limited", {
+          status: 429,
+          headers: { "Retry-After": "2" },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                tool_calls: [
+                  {
+                    function: {
+                      name: TOOL_NAME,
+                      arguments: JSON.stringify({
+                        violated: false,
+                        category: "safe",
+                        confidence: 0,
+                        reason: "正常聊天",
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    };
+
+    const decision = await auditMessageWithLlm({
+      text: "今天天气不错",
+      imageUrls: [],
+      senderName: "测试",
+      senderId: "u2",
+      contextLines: [],
+      categories: buildActiveCategories(cfg),
+      config: cfg,
+      fetchImpl: mockFetch,
+      sleepImpl: async (ms) => {
+        sleepDelays.push(ms);
+      },
+    });
+
+    expect(attempts).toBe(3);
+    expect(sleepDelays).toEqual([600, 2000]);
+    expect(decision.violated).toBe(false);
+  });
+
+  it("does not retry non-retryable 401/403/404 errors", async () => {
+    const cfg = createDefaultConfig();
+    cfg.llm.primary = {
+      base_url: "https://bad-key.test/v1",
+      api_key: "sk-bad",
+      model: "bad-model",
+    };
+    cfg.llm.fallback.enabled = false;
+    cfg.llm.max_retries = 3;
+
+    let attempts = 0;
+    const sleepDelays: number[] = [];
+    const mockFetch: typeof fetch = async () => {
+      attempts++;
+      return new Response("invalid api key", { status: 401 });
+    };
+
+    await expect(
+      auditMessageWithLlm({
+        text: "测试消息",
+        imageUrls: [],
+        senderName: "测试",
+        senderId: "u3",
+        contextLines: [],
+        categories: buildActiveCategories(cfg),
+        config: cfg,
+        fetchImpl: mockFetch,
+        sleepImpl: async (ms) => {
+          sleepDelays.push(ms);
+        },
+      })
+    ).rejects.toThrow("LLM HTTP 401");
+
+    expect(attempts).toBe(1);
+    expect(sleepDelays).toEqual([]);
   });
 });

@@ -52,6 +52,8 @@ export function createDefaultConfig(): AppConfig {
       inline_image_base64: true,
       audit_context_count: 3,
       llm_timeout_seconds: 15,
+      max_retries: 2,
+      retry_delay_ms: 1000,
       temperature: 0.1,
     },
     moderation_policy: {
@@ -346,6 +348,13 @@ export function mergeWithDefaults(partial: unknown): AppConfig {
         def.llm.llm_timeout_seconds,
         5,
         60
+      ),
+      max_retries: clampInt(llm.max_retries, def.llm.max_retries, 0, 5),
+      retry_delay_ms: clampInt(
+        llm.retry_delay_ms,
+        def.llm.retry_delay_ms,
+        100,
+        10000
       ),
       temperature: clampFloat(llm.temperature, def.llm.temperature, 0, 1),
     },

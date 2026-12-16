@@ -81,6 +81,8 @@ export interface AppConfig {
     inline_image_base64: boolean;
     audit_context_count: number;
     llm_timeout_seconds: number;
+    max_retries: number;
+    retry_delay_ms: number;
     temperature: number;
   };
   moderation_policy: {
