@@ -6,6 +6,7 @@ import {
   formatTime,
   getEntityDisplayName,
   type QQEntityRow,
+  shortOpenid,
 } from "../api";
 import { findEntityByOpenid } from "./OpenIdPicker";
 
@@ -197,14 +198,14 @@ export function DashboardView({ entities }: { entities: QQEntityRow[] }) {
               <div className="hint">暂无拦截记录</div>
             ) : (
               <div className="table-wrap">
-                <table className="responsive-table">
+                <table className="responsive-table dashboard-log-table">
                   <thead>
                     <tr>
-                      <th>时间</th>
-                      <th>群 / 发送者</th>
-                      <th>分类与置信度</th>
-                      <th>处置结果</th>
-                      <th>消息摘要</th>
+                      <th className="log-col-time">时间</th>
+                      <th className="log-col-who">群 / 发送者</th>
+                      <th className="log-col-cat">分类与置信度</th>
+                      <th className="log-col-action">处置结果</th>
+                      <th className="log-col-summary">消息摘要</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -217,32 +218,44 @@ export function DashboardView({ entities }: { entities: QQEntityRow[] }) {
                           findEntityByOpenid(entities, log.member_openid, [
                             "group_member",
                           ])
-                        ) || log.sender_name;
+                        ) ||
+                        log.sender_name ||
+                        shortOpenid(log.member_openid);
+                      const groupShort =
+                        groupLabel || shortOpenid(log.group_openid);
                       return (
                       <tr key={log.id}>
                         <td
                           data-label="时间"
-                          className="mono"
-                          style={{ whiteSpace: "nowrap" }}
+                          className="mono log-time-cell"
                         >
                           {formatTime(log.created_at)}
                         </td>
                         <td data-label="群 / 发送者">
-                          <div>{memberLabel}</div>
-                          <div className="hint mono">
-                            群:{" "}
-                            {groupLabel
-                              ? `${groupLabel} (${log.group_openid})`
-                              : log.group_openid}
+                          <div
+                            className="truncate"
+                            title={`${memberLabel} (${log.member_openid})`}
+                          >
+                            {memberLabel}
+                          </div>
+                          <div
+                            className="hint truncate"
+                            title={
+                              groupLabel
+                                ? `${groupLabel} (${log.group_openid})`
+                                : log.group_openid
+                            }
+                          >
+                            {groupShort}
                           </div>
                         </td>
                         <td data-label="分类与置信度">
                           <div>
-                            <span className="badge badge-danger">
+                            <span className="badge badge-danger truncate">
                               {log.category_name}
                             </span>
                           </div>
-                          <div className="hint">
+                          <div className="hint truncate">
                             {(log.confidence * 100).toFixed(0)}% · {log.source}
                           </div>
                         </td>
@@ -268,8 +281,18 @@ export function DashboardView({ entities }: { entities: QQEntityRow[] }) {
                           )}
                         </td>
                         <td data-label="消息摘要">
-                          <div>{log.message_preview}</div>
-                          <div className="hint">原因：{log.reason}</div>
+                          <div
+                            className="log-preview-line"
+                            title={log.message_preview}
+                          >
+                            {log.message_preview}
+                          </div>
+                          <div
+                            className="hint log-reason-line"
+                            title={log.reason}
+                          >
+                            原因：{log.reason}
+                          </div>
                         </td>
                       </tr>
                       );

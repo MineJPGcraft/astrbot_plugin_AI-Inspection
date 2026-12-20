@@ -1164,6 +1164,169 @@ tbody tr:last-child td {
   border-bottom: none;
 }
 
+.truncate {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+/* Compact Expandable Audit Log Table */
+.log-table,
+.dashboard-log-table {
+  table-layout: fixed;
+  width: 100%;
+  min-width: 820px;
+}
+
+.log-col-toggle {
+  width: 38px;
+  padding-left: 8px;
+  padding-right: 4px;
+}
+
+.log-col-time {
+  width: 150px;
+}
+
+.log-col-who {
+  width: 185px;
+}
+
+.log-col-cat {
+  width: 132px;
+}
+
+.log-col-action {
+  width: 158px;
+}
+
+.log-col-summary {
+  width: auto;
+}
+
+.log-time-cell {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.log-toggle-cell {
+  padding-left: 8px;
+  padding-right: 4px;
+  vertical-align: middle;
+}
+
+.log-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.log-expand-btn:hover {
+  background: var(--bg-subtle);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.log-summary-row {
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.log-summary-row:hover td {
+  background: var(--surface-2);
+}
+
+.log-summary-row.expanded td {
+  background: var(--surface-2);
+  border-bottom-color: transparent;
+}
+
+.log-primary-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.log-preview-line,
+.log-reason-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.log-detail-row td.log-detail-cell {
+  padding: 0 12px 12px 42px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.log-detail-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.log-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+}
+
+.log-detail-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.log-detail-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.log-detail-value {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.log-copy-btn {
+  min-height: 22px;
+  padding: 2px 6px;
+}
+
+.log-detail-block {
+  border-top: 1px dashed var(--border);
+  padding-top: 8px;
+}
+
+.log-detail-text {
+  margin-top: 3px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+}
+
 .kv-list {
   display: flex;
   flex-direction: column;
@@ -1422,6 +1585,42 @@ tbody tr:last-child td {
 
   .openid-dropdown-list {
     max-height: 220px;
+  }
+
+  .log-table,
+  .dashboard-log-table {
+    table-layout: auto;
+    min-width: 0;
+  }
+
+  .log-detail-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .log-preview-line,
+  .log-reason-line {
+    white-space: normal;
+  }
+
+  table.responsive-table tr.log-detail-row {
+    margin-top: -12px;
+    border-top: none;
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+    padding-top: 4px;
+  }
+
+  table.responsive-table td.log-detail-cell {
+    padding: 0;
+    background: transparent;
+    border-bottom: none;
+  }
+
+  table.responsive-table td.log-toggle-cell {
+    padding: 0 0 4px;
+    border-bottom: none;
+    flex-direction: row;
+    justify-content: flex-end;
   }
 
   /* Responsive stacked cards for data tables on narrow mobile screens */
