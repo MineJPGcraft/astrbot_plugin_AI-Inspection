@@ -1001,4 +1001,64 @@ describe("Standalone Worker End-to-End Integration", () => {
     );
     expect(await repo.countPendingRecalls()).toBe(0);
   });
+
+  it("supports manual mute via POST /api/mute with duration validation", async () => {
+    const h = createTestHarness();
+    const headers = {
+      Authorization: "Bearer super_admin_password",
+      "Content-Type": "application/json",
+    };
+
+    // Out-of-range duration should be rejected with 400
+    const badResp = await h.app.fetch(
+      new Request("https://bot.example.com/api/mute", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          group_openid: "GRP_MUTE",
+          member_openid: "MEM_MUTE",
+          mute_minutes: 0,
+        }),
+      }),
+      h.env
+    );
+    expect(badResp.status).toBe(400);
+
+    // Valid manual mute should call QQ restrict_chat_setting with op="add"
+    const okResp = await h.app.fetch(
+      new Request("https://bot.example.com/api/mute", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          group_openid: "GRP_MUTE",
+          member_openid: "MEM_MUTE",
+          mute_minutes: 45,
+        }),
+      }),
+      h.env
+    );
+    expect(okResp.status).toBe(200);
+    const body = (await okResp.json()) as { ok: boolean; mute_minutes: number };
+    expect(body.ok).toBe(true);
+    expect(body.mute_minutes).toBe(45);
+
+    const qqReq = h.requests.find(
+      (r) =>
+        r.method === "POST" &&
+        r.url.includes("/groups/GRP_MUTE/restrict_chat_setting")
+    );
+    expect(qqReq).toBeDefined();
+    const members = (
+      qqReq?.body as {
+        members?: Array<{
+          op: string;
+          member_openid: string;
+          mute_expire_at: string;
+        }>;
+      }
+    )?.members;
+    expect(members?.[0]?.op).toBe("add");
+    expect(members?.[0]?.member_openid).toBe("MEM_MUTE");
+    expect(members?.[0]?.mute_expire_at).toMatch(/^\d{4}-\d{2}-\d{2}T.+\+08:00$/);
+  });
 });

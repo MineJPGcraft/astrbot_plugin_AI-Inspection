@@ -329,6 +329,46 @@ export function createAdminRoutes(deps: AdminRouteDeps = {}) {
     });
   });
 
+  router.post("/mute", async (c) => {
+    let body: {
+      group_openid?: string;
+      member_openid?: string;
+      mute_minutes?: number;
+    };
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      return c.json({ error: "无效的 JSON 请求体" }, 400);
+    }
+    const groupOpenid = String(body.group_openid ?? "").trim();
+    const memberOpenid = String(body.member_openid ?? "").trim();
+    const rawMinutes = Number(body.mute_minutes);
+    if (!groupOpenid || !memberOpenid) {
+      return c.json({ error: "请提供 group_openid 与 member_openid" }, 400);
+    }
+    if (!Number.isFinite(rawMinutes) || rawMinutes < 1 || rawMinutes > 43200) {
+      return c.json(
+        { error: "禁言时长须为 1 ~ 43200 分钟（最长 30 天）" },
+        400
+      );
+    }
+    const muteMinutes = Math.trunc(rawMinutes);
+    const repo = new D1Repository(c.env.DB);
+    const config = await repo.getConfig();
+    const qqClient = new QQOfficialClient(repo, deps.fetchImpl ?? fetch);
+    const res = await qqClient.muteGroupMember(
+      config,
+      c.env,
+      groupOpenid,
+      memberOpenid,
+      muteMinutes
+    );
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.error }, 502);
+    }
+    return c.json({ ok: true, mute_minutes: muteMinutes });
+  });
+
   router.post("/unmute", async (c) => {
     let body: { group_openid?: string; member_openid?: string };
     try {

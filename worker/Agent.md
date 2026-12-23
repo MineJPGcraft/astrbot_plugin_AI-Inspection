@@ -178,6 +178,7 @@ worker/
 | `GET /api/config` | 无 | `{ config: AppConfig }`（`llm.primary.api_key`、`llm.fallback.api_key`、`qq_official_api.qq_official_secret` 非空时脱敏为 `"••••••••"`） |
 | `PUT /api/config` | `AppConfig` JSON | 自动将值仍为 `"••••••••"` 的密钥字段还原为 D1 原值后保存，返回 `{ ok: true, config }`（已脱敏） |
 | `POST /api/test` | `{ text?: string, image_urls?: string[], sender_name?: string, context_lines?: string[] }` | 试运行本地敏感词层与 LLM 审核层，返回 `{ threshold, keyword, llm, llm_error }` |
+| `POST /api/mute` | `{ group_openid: string, member_openid: string, mute_minutes: number }`（1~43200 分钟） | 调用 QQ 官方禁言接口，成功 `200 { ok: true, mute_minutes }`，QQ API 失败返回 `502 { ok: false, error }` |
 | `POST /api/unmute` | `{ group_openid: string, member_openid: string }` | 调用 QQ 官方解禁接口，成功 `200 { ok: true }`，QQ API 失败返回 `502 { ok: false, error }` |
 
 ### 5.4 审计日志与延时撤回队列接口（需管理员鉴权）

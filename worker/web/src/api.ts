@@ -292,6 +292,15 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  muteMember: (
+    group_openid: string,
+    member_openid: string,
+    mute_minutes: number
+  ) =>
+    requestJson<{ ok: boolean; mute_minutes: number }>("/api/mute", {
+      method: "POST",
+      body: JSON.stringify({ group_openid, member_openid, mute_minutes }),
+    }),
   unmuteMember: (group_openid: string, member_openid: string) =>
     requestJson<{ ok: boolean }>("/api/unmute", {
       method: "POST",
